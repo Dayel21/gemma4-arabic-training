@@ -678,11 +678,128 @@ def build_voice_notebook(prompt_lines: list[str]) -> dict[str, Any]:
         f"    {repr(line)}," for line in prompt_lines
     ) + "\n]"
 
+    # Shared compact self-healing config + audio loader snippet for Cells 3, 4, 5
+    # Kept free of outer f-string braces so it can be inserted verbatim into plain strings.
+    self_heal_config_py = """import json as _json
+import os as _os
+from pathlib import Path as _Path
+
+_CFG_PATH = _Path("/content/voice_config.json")
+_cfg = {}
+if _CFG_PATH.exists():
+    try:
+        _cfg = _json.loads(_CFG_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        _cfg = {}
+
+if "VOICE_NAME" not in globals():
+    VOICE_NAME = _cfg.get("VOICE_NAME", "gemma_arabic_voice")
+if "AUDIO_SOURCE" not in globals():
+    AUDIO_SOURCE = _cfg.get("AUDIO_SOURCE", "رفع ملف الصوت من الجوال الآن")
+if "DRIVE_AUDIO_PATH" not in globals():
+    DRIVE_AUDIO_PATH = _cfg.get("DRIVE_AUDIO_PATH", "/content/drive/MyDrive/voice_sample.mp3")
+if "TRAINING_TARGET" not in globals():
+    TRAINING_TARGET = _cfg.get("TRAINING_TARGET", "الاثنان معاً: بصمة XTTS الفورية + موديل Piper ONNX أوفلاين للجوال (موصى به)")
+if "PIPER_EPOCHS" not in globals():
+    PIPER_EPOCHS = int(_cfg.get("PIPER_EPOCHS", 25))
+if "SYNTHETIC_CLIPS_COUNT" not in globals():
+    SYNTHETIC_CLIPS_COUNT = int(_cfg.get("SYNTHETIC_CLIPS_COUNT", 250))
+if "SAVE_TO_DRIVE" not in globals():
+    SAVE_TO_DRIVE = bool(_cfg.get("SAVE_TO_DRIVE", True))
+if "DRIVE_OUTPUT_DIR" not in globals():
+    DRIVE_OUTPUT_DIR = _cfg.get("DRIVE_OUTPUT_DIR", "/content/drive/MyDrive/Gemma4_Arabic_Voice")
+if "AUTO_DISCONNECT_GPU" not in globals():
+    AUTO_DISCONNECT_GPU = bool(_cfg.get("AUTO_DISCONNECT_GPU", True))
+
+VOICE_NAME = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in str(VOICE_NAME).strip()) or "gemma_arabic_voice"
+NEED_PIPER = "Piper ONNX" in TRAINING_TARGET
+NEED_XTTS_EXPORT = "XTTS" in TRAINING_TARGET
+"""
+
+    ensure_clean_helper_py = """def ensure_clean_voice_wav():
+    import glob as _glob
+    import shutil as _shutil
+    import subprocess as _subprocess
+    import librosa as _librosa
+    from pathlib import Path as _P
+
+    clean_path = _P("/content/clean_voice_22k.wav")
+    drive_dir = _P(DRIVE_OUTPUT_DIR)
+    drive_clean = drive_dir / "clean_voice_22k.wav"
+
+    # 1. Reuse existing cleaned file on local disk or Google Drive backup
+    if not (clean_path.exists() and clean_path.stat().st_size > 1000):
+        if SAVE_TO_DRIVE and drive_clean.exists() and drive_clean.stat().st_size > 1000:
+            _shutil.copy2(str(drive_clean), str(clean_path))
+            print(f"♻️ تم استرجاع الملف الصوتي المنظّف تلقائياً من Google Drive: {drive_clean}")
+        else:
+            # 2. Find raw audio file (config path, local upload, Drive backup, or prompt upload now)
+            raw_candidates = []
+            cfg_raw = _cfg.get("raw_audio_path")
+            if cfg_raw:
+                raw_candidates.append(_P(cfg_raw))
+            if AUDIO_SOURCE == "مسار ملف صوتي في Google Drive":
+                raw_candidates.append(_P(DRIVE_AUDIO_PATH))
+            raw_candidates.extend(_P(p) for p in sorted(_glob.glob("/content/raw_voice_input*")))
+            if SAVE_TO_DRIVE and drive_dir.exists():
+                raw_candidates.extend(_P(p) for p in sorted(_glob.glob(str(drive_dir / "raw_voice_backup*"))))
+
+            raw_path = next((p for p in raw_candidates if p.exists() and p.is_file() and p.stat().st_size > 0), None)
+            if raw_path is None:
+                print("📱 لم يُعثر على ملف صوتي بعد — اختر ملف الصوت من جوالك الآن...")
+                from google.colab import files as _files
+                uploaded = _files.upload()
+                if not uploaded:
+                    raise ValueError("لم يتم اختيار أي ملف صوتي.")
+                fname = next(iter(uploaded.keys()))
+                src = _P("/content") / fname
+                ext = src.suffix or ".mp3"
+                raw_path = _P(f"/content/raw_voice_input{ext}")
+                if src.resolve() != raw_path.resolve():
+                    _shutil.copy2(str(src), str(raw_path))
+                if SAVE_TO_DRIVE and drive_dir.exists():
+                    try:
+                        _shutil.copy2(str(raw_path), str(drive_dir / f"raw_voice_backup{ext}"))
+                    except Exception:
+                        pass
+
+            print(f"🧹 جاري تنظيف الصوت: {raw_path.name} ...")
+            af_filter = "highpass=f=70,lowpass=f=8000,afftdn=nf=-20,loudnorm=I=-16:TP=-1.5:LRA=11"
+            try:
+                _subprocess.check_call([
+                    "ffmpeg", "-y", "-i", str(raw_path),
+                    "-af", af_filter,
+                    "-ac", "1", "-ar", "22050", "-c:a", "pcm_s16le",
+                    str(clean_path),
+                ])
+            except Exception as _ff_exc:
+                print(f"⚠️ تعذّر تطبيق فلتر التنقية ({_ff_exc}) — التحويل المباشر إلى Mono 22050Hz ...")
+                _subprocess.check_call([
+                    "ffmpeg", "-y", "-i", str(raw_path),
+                    "-ac", "1", "-ar", "22050", "-c:a", "pcm_s16le",
+                    str(clean_path),
+                ])
+
+            if SAVE_TO_DRIVE and drive_dir.exists():
+                try:
+                    _shutil.copy2(str(clean_path), str(drive_clean))
+                    print(f"☁️ تم حفظ نسخة احتياطية من الصوت المنظف في Drive: {drive_clean}")
+                except Exception:
+                    pass
+
+    dur_sec = float(_librosa.get_duration(path=str(clean_path)))
+    return clean_path, dur_sec
+"""
+
+    def _double_braces(src: str) -> str:
+        return src.replace("{", "{{").replace("}", "}}")
+
     cells = [
         md_cell(
             """# تدريب الصوت العربي المخصص (XTTS-v2 + Piper ONNX أوفلاين للجوال)
 
-هذا النوتبوك مخصص **لتدريب الصوت فقط** مباشرة من متصفح الجوال على **Google Colab** بكرت شاشة مجاني (`T4 GPU`).
+هذا النوتبوك مخصص **لتدريب الصوت فقط** مباشرة من متصفح الجوال على **Google Colab**.
+تم ترتيب الخطوات ليناسب الجوال: **ترفع ملف الصوت في البداية فوراً (الخلية 2)** قبل التثبيتات الثقيلة، مع **حفظ احتياطي واسترجاع تلقائي** في كل خلية حتى لو أُعيد اتصال الصفحة!
 
 ### ماذا ينتج لك؟
 1. **بصمة صوت فورية (`gemma_voice_xtts_latents.pth`)** لاستنساخ صوتك بالعربية الفصحى واللهجة الخليجية.
@@ -694,6 +811,9 @@ def build_voice_notebook(prompt_lines: list[str]) -> dict[str, Any]:
         ),
         code_cell(
             """# @title 1️⃣ إعدادات تدريب الصوت (عدّل ما يناسبك ثم شغّل الكل)
+import json
+from pathlib import Path
+
 VOICE_NAME = "gemma_arabic_voice" # @param {type:"string"}
 AUDIO_SOURCE = "رفع ملف الصوت من الجوال الآن" # @param ["رفع ملف الصوت من الجوال الآن", "مسار ملف صوتي في Google Drive"]
 DRIVE_AUDIO_PATH = "/content/drive/MyDrive/voice_sample.mp3" # @param {type:"string"}
@@ -707,6 +827,26 @@ AUTO_DISCONNECT_GPU = True # @param {type:"boolean"}
 VOICE_NAME = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in VOICE_NAME.strip()) or "gemma_arabic_voice"
 NEED_PIPER = "Piper ONNX" in TRAINING_TARGET
 NEED_XTTS_EXPORT = "XTTS" in TRAINING_TARGET
+
+Path("/content/voice_config.json").write_text(
+    json.dumps(
+        {
+            "VOICE_NAME": VOICE_NAME,
+            "AUDIO_SOURCE": AUDIO_SOURCE,
+            "DRIVE_AUDIO_PATH": DRIVE_AUDIO_PATH,
+            "TRAINING_TARGET": TRAINING_TARGET,
+            "PIPER_EPOCHS": int(PIPER_EPOCHS),
+            "SYNTHETIC_CLIPS_COUNT": int(SYNTHETIC_CLIPS_COUNT),
+            "SAVE_TO_DRIVE": bool(SAVE_TO_DRIVE),
+            "DRIVE_OUTPUT_DIR": DRIVE_OUTPUT_DIR,
+            "AUTO_DISCONNECT_GPU": bool(AUTO_DISCONNECT_GPU),
+        },
+        ensure_ascii=False,
+        indent=2,
+    ),
+    encoding="utf-8",
+)
+
 print(f"🎙️ اسم الصوت: {VOICE_NAME}")
 print(f"🎯 الهدف: {TRAINING_TARGET}")
 print(f"💾 حفظ في Google Drive: {SAVE_TO_DRIVE} -> {DRIVE_OUTPUT_DIR}")
@@ -715,29 +855,94 @@ print(f"🔌 فصل GPU تلقائياً بعد الحفظ: {AUTO_DISCONNECT_GPU
             title="form",
         ),
         md_cell(
-            """## 2️⃣ ربط Google Drive وتثبيت مكتبات الصوت (متوافقة مع Python 3.12)
-يثبّت `espeak-ng` و `ffmpeg` و `coqui-tts` (`idiap/coqui-ai-TTS`) و `faster-whisper`، وعند تفعيل `Piper ONNX` يبني **`OHF-Voice/piper1-gpl`** للتدريب والتصدير."""
+            """## 2️⃣ ربط Google Drive ورفع ملف الصوت فوراً (قبل تثبيت المكتبات)
+تعمل هذه الخلية **فوراً في البداية** حتى ترفع ملف الصوت من جوالك وأنت أمام الشاشة قبل أن تبدأ التثبيتات الطويلة، وتحفظ منه نسخة احتياطية في **Google Drive** حتى لا تضطر لإعادة الرفع إذا انقطع الاتصال."""
         ),
         code_cell(
-            """# @title تثبيت مكتبات الصوت وتجهيز البيئة
+            """# @title ربط Google Drive ورفع ملف الصوت الآن
+"""
+            + self_heal_config_py
+            + """import glob
 import os
-import subprocess
-import sys
+import shutil
 from pathlib import Path
-
-os.environ["COQUI_TOS_AGREED"] = "1"
 
 if SAVE_TO_DRIVE or AUDIO_SOURCE == "مسار ملف صوتي في Google Drive":
     from google.colab import drive
     drive.mount("/content/drive")
     if SAVE_TO_DRIVE:
         os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
+        print(f"📁 تم ربط Google Drive: {DRIVE_OUTPUT_DIR}")
 
-print("📦 تثبيت حزم النظام (espeak-ng, ffmpeg, build tools)...")
+drive_dir = Path(DRIVE_OUTPUT_DIR)
+raw_audio_path = None
+
+if AUDIO_SOURCE == "رفع ملف الصوت من الجوال الآن":
+    # Reuse already uploaded file if present locally or on Drive backup
+    existing_local = sorted(glob.glob("/content/raw_voice_input*"))
+    existing_drive = sorted(glob.glob(str(drive_dir / "raw_voice_backup*"))) if (SAVE_TO_DRIVE and drive_dir.exists()) else []
+    if existing_local and Path(existing_local[0]).stat().st_size > 0:
+        raw_audio_path = Path(existing_local[0])
+        print(f"♻️ تم العثور على ملف صوتي مرفوع مسبقاً: {raw_audio_path.name}")
+    elif existing_drive and Path(existing_drive[0]).stat().st_size > 0:
+        src_d = Path(existing_drive[0])
+        raw_audio_path = Path(f"/content/raw_voice_input{src_d.suffix or '.mp3'}")
+        shutil.copy2(str(src_d), str(raw_audio_path))
+        print(f"♻️ تم استرجاع الملف الصوتي من نسخة Google Drive الاحتياطية: {src_d.name}")
+    else:
+        from google.colab import files
+        print("📱 اضغط Choose Files واختر ملف الصوت من جوالك الآن (.mp3 / .wav / .m4a / .ogg / .aac)...")
+        uploaded = files.upload()
+        if not uploaded:
+            raise ValueError("لم يتم اختيار أي ملف صوتي.")
+        fname = next(iter(uploaded.keys()))
+        src = Path("/content") / fname
+        ext = src.suffix or ".mp3"
+        raw_audio_path = Path(f"/content/raw_voice_input{ext}")
+        if src.resolve() != raw_audio_path.resolve():
+            shutil.copy2(str(src), str(raw_audio_path))
+        if SAVE_TO_DRIVE and drive_dir.exists():
+            backup_path = drive_dir / f"raw_voice_backup{ext}"
+            shutil.copy2(str(raw_audio_path), str(backup_path))
+            print(f"☁️ تم حفظ نسخة احتياطية في Drive: {backup_path}")
+        print(f"✅ تم رفع الملف الصوتي بنجاح: {raw_audio_path.name} ({round(raw_audio_path.stat().st_size / 1024**2, 2)} MB)")
+else:
+    raw_audio_path = Path(DRIVE_AUDIO_PATH)
+    if not raw_audio_path.exists():
+        raise FileNotFoundError(f"لم يُعثر على الملف الصوتي في Drive: {raw_audio_path}")
+    print(f"✅ تم تحديد الملف الصوتي من Google Drive: {raw_audio_path}")
+
+# Persist raw_audio_path for reconnect recovery
+_cfg["raw_audio_path"] = str(raw_audio_path)
+_CFG_PATH.write_text(_json.dumps(_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+""",
+            title="form",
+        ),
+        md_cell(
+            """## 3️⃣ تثبيت مكتبات الصوت وتنظيف ملف الصوت تلقائياً
+يثبّت `espeak-ng` و `ffmpeg` و `python3-dev` و `coqui-tts` (`idiap/coqui-ai-TTS`) و `faster-whisper`، وعند تفعيل `Piper ONNX` يبني **`OHF-Voice/piper1-gpl`**. وبعد التثبيت ينظف ملف الصوت ويحوّله تلقائياً إلى **Mono 22050 Hz WAV**."""
+        ),
+        code_cell(
+            """# @title تثبيت مكتبات الصوت وتنظيف الملف الصوتي
+"""
+            + self_heal_config_py
+            + """import os
+import subprocess
+import sys
+from pathlib import Path
+
+os.environ["COQUI_TOS_AGREED"] = "1"
+
+if SAVE_TO_DRIVE and not Path("/content/drive/MyDrive").exists():
+    from google.colab import drive
+    drive.mount("/content/drive")
+    os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
+
+print("📦 تثبيت حزم النظام (espeak-ng, ffmpeg, build tools, python3-dev)...")
 subprocess.check_call(["apt-get", "update", "-qq"])
 subprocess.check_call([
     "apt-get", "install", "-y", "-qq",
-    "espeak-ng", "ffmpeg", "build-essential", "cmake", "ninja-build"
+    "espeak-ng", "ffmpeg", "build-essential", "cmake", "ninja-build", "python3-dev"
 ])
 
 def _pip(args):
@@ -758,64 +963,33 @@ if NEED_PIPER:
     _pip(["-e", f"{piper_dir}[train]"])
     subprocess.check_call(["bash", "build_monotonic_align.sh"], cwd=str(piper_dir))
     subprocess.check_call([sys.executable, "setup.py", "build_ext", "--inplace"], cwd=str(piper_dir))
+    piper_src = str(piper_dir / "src")
+    if piper_src not in sys.path:
+        sys.path.insert(0, piper_src)
 
 import torch
-print("🚀 GPU متاح:" , torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")
-print("✅ اكتمل تجهيز بيئة تدريب الصوت بنجاح!")
-""",
-            title="form",
-        ),
-        md_cell(
-            """## 3️⃣ رفع وتنظيف ملف الصوت تلقائياً
-يدعم أي صيغة من جوالك (`.mp3`، `.wav`، `.m4a`، `.ogg`، `.aac`) وينظفه بـ `ffmpeg` (إزالة الضوضاء المنخفضة، توحيد مستوى الصوت، وتحويله إلى **Mono 22050 Hz WAV**)."""
-        ),
-        code_cell(
-            """# @title رفع ملف الصوت وتنظيفه ومعاينته
-import shutil
-import subprocess
-from pathlib import Path
-import librosa
 from IPython.display import Audio, display
+print("🚀 GPU متاح:", torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")
 
-raw_audio_path = Path("/content/raw_voice_input")
-clean_wav_path = Path("/content/clean_voice_22k.wav")
-
-if AUDIO_SOURCE == "رفع ملف الصوت من الجوال الآن":
-    from google.colab import files
-    print("📱 اختر ملف الصوت من جوالك الآن...")
-    uploaded = files.upload()
-    if not uploaded:
-        raise ValueError("لم يتم اختيار أي ملف صوتي.")
-    fname = next(iter(uploaded.keys()))
-    raw_audio_path = Path("/content") / fname
-else:
-    raw_audio_path = Path(DRIVE_AUDIO_PATH)
-    if not raw_audio_path.exists():
-        raise FileNotFoundError(f"لم يُعثر على الملف الصوتي في Drive: {raw_audio_path}")
-
-print(f"🧹 جاري تنظيف الصوت: {raw_audio_path.name} ...")
-af_filter = "highpass=f=70,lowpass=f=8000,afftdn=nf=-20,loudnorm=I=-16:TP=-1.5:LRA=11"
-subprocess.check_call([
-    "ffmpeg", "-y", "-i", str(raw_audio_path),
-    "-af", af_filter,
-    "-ac", "1", "-ar", "22050", "-c:a", "pcm_s16le",
-    str(clean_wav_path),
-])
-
-clean_duration_sec = float(librosa.get_duration(path=str(clean_wav_path)))
+"""
+            + ensure_clean_helper_py
+            + """
+clean_wav_path, clean_duration_sec = ensure_clean_voice_wav()
 clean_duration_min = round(clean_duration_sec / 60.0, 2)
-print(f"✅ تم تنظيف الصوت بنجاح! المدة الصافية: {round(clean_duration_sec, 1)} ثانية ({clean_duration_min} دقيقة)")
+print(f"✅ اكتمل تجهيز البيئة وتنظيف الصوت! المدة الصافية: {round(clean_duration_sec, 1)} ثانية ({clean_duration_min} دقيقة)")
 display(Audio(str(clean_wav_path)))
 """,
             title="form",
         ),
         md_cell(
             """## 4️⃣ استخراج بصمة الصوت (`XTTS-v2`) وتجربتها بالفصحى والخليجي
-تُحفظ البصمة الصوتية الرقمية في ملف **`gemma_voice_xtts_latents.pth`** (حجم صغير جداً) وتُسمعك عينتين حيتين مباشرة داخل المتصفح. حتى لو اخترت `Piper ONNX فقط` وكانت مدة ملفك أقل من 10 دقائق فسيُستخرج المرجع مؤقتاً لتوليد بيانات التدريب."""
+تُحفظ البصمة الصوتية الرقمية في ملف **`gemma_voice_xtts_latents.pth`** (حجم صغير جداً) وتُسمعك عينتين حيتين مباشرة داخل المتصفح. حتى لو اخترت `Piper ONNX فقط` وكانت مدة ملفك أقل من 10 دقائق فسيُستخرج المرجع لتوليد بيانات التدريب."""
         ),
         code_cell(
             """# @title استخراج بصمة XTTS-v2 وسماع تجربة فورية
-import os
+"""
+            + self_heal_config_py
+            + """import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -824,6 +998,19 @@ import soundfile as sf
 from IPython.display import Audio, display
 
 os.environ["COQUI_TOS_AGREED"] = "1"
+if SAVE_TO_DRIVE and not Path("/content/drive/MyDrive").exists():
+    from google.colab import drive
+    drive.mount("/content/drive")
+    os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
+
+if "ensure_clean_voice_wav" not in globals():
+"""
+            + "\n".join("    " + ln for ln in ensure_clean_helper_py.splitlines())
+            + """
+
+clean_wav_path, clean_duration_sec = ensure_clean_voice_wav()
+print(f"🎧 مدة الصوت الصافية: {round(clean_duration_sec, 1)} ثانية")
+
 xtts_model = None
 gpt_cond_latent = None
 speaker_embedding = None
@@ -892,15 +1079,35 @@ else:
         md_cell(
             """## 5️⃣ بناء بيانات تدريب الصوت الأوفلاين (`wavs/` + `metadata.csv`)
 - **تسجيل قصير (< 10 دقائق):** يستخدم **331 جملة عربية فصحى وخليجية مشكّلة** مضمّنة في النوتبوك لتوليد عينات بصوتك عبر `XTTS-v2` (بتردد `22050 Hz`).
-- **تسجيل طويل (>= 10 دقائق):** يقطّع صوتك الحقيقي عند لحظات الصمت ويفرّغ النص العربي تلقائياً عبر `faster-whisper` (`large-v3-turbo`)."""
+- **تسجيل طويل (>= 10 دقائق):** يقطّع صوتك الحقيقي عند لحظات الصمت ويفرّغ النص العربي تلقائياً عبر `faster-whisper` (`large-v3-turbo`).
+- **استرجاع تلقائي:** حتى لو انقطع الاتصال وأُعيد تشغيل الجلسة، تستعيد هذه الخلية الملف الصوتي والبصمة الصوتية تلقائياً دون `NameError`."""
         ),
         code_cell(
             f"""# @title تجهيز مقاطع WAV وملف metadata.csv لتدريب Piper
 import csv
+import os
+import shutil
+import subprocess
 from pathlib import Path
 import librosa
 import numpy as np
 import soundfile as sf
+import torch
+
+os.environ["COQUI_TOS_AGREED"] = "1"
+
+{_double_braces(self_heal_config_py)}
+
+if SAVE_TO_DRIVE and not Path("/content/drive/MyDrive").exists():
+    from google.colab import drive
+    drive.mount("/content/drive")
+    os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
+
+if "ensure_clean_voice_wav" not in globals():
+{chr(10).join("    " + ln for ln in _double_braces(ensure_clean_helper_py).splitlines())}
+
+clean_wav_path, clean_duration_sec = ensure_clean_voice_wav()
+print(f"🎧 مدة الصوت الصافية الجاهزة لبناء البيانات: {{round(clean_duration_sec, 1)}} ثانية")
 
 {embedded_prompts_py}
 
@@ -910,12 +1117,57 @@ META_CSV = DATASET_DIR / "metadata.csv"
 
 if NEED_PIPER:
     if WAVS_DIR.exists():
-        import shutil
         shutil.rmtree(WAVS_DIR)
     WAVS_DIR.mkdir(parents=True, exist_ok=True)
     rows = []
 
     if clean_duration_sec < 600.0:
+        # Self-heal XTTS model & conditioning latents if kernel restarted/skipped Cell 4
+        if globals().get("xtts_model") is None:
+            from TTS.api import TTS
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            print("♻️ إعادة تحميل محرك XTTS-v2 تلقائياً ...")
+            tts_api = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device)
+            xtts_model = tts_api.synthesizer.tts_model
+
+        if globals().get("gpt_cond_latent") is None or globals().get("speaker_embedding") is None:
+            latents_candidates = [
+                Path("/content/gemma_voice_xtts_latents.pth"),
+                Path(DRIVE_OUTPUT_DIR) / "gemma_voice_xtts_latents.pth",
+            ]
+            found_latents = next((p for p in latents_candidates if p.exists()), None)
+            if found_latents is not None:
+                print(f"♻️ استرجاع البصمة الصوتية من: {{found_latents}}")
+                data_lat = torch.load(str(found_latents), map_location="cpu", weights_only=False)
+                gpt_cond_latent = data_lat["gpt_cond_latent"]
+                speaker_embedding = data_lat["speaker_embedding"]
+            else:
+                print("🧬 حساب البصمة الصوتية تلقائياً من الملف المنظف ...")
+                ref_cond_wav = Path("/content/ref_cond_clip.wav")
+                if clean_duration_sec > 60.0:
+                    subprocess.check_call([
+                        "ffmpeg", "-y", "-i", str(clean_wav_path),
+                        "-t", "60", "-ac", "1", "-ar", "22050", str(ref_cond_wav)
+                    ])
+                else:
+                    shutil.copy2(str(clean_wav_path), str(ref_cond_wav))
+                gpt_cond_latent, speaker_embedding = xtts_model.get_conditioning_latents(
+                    audio_path=[str(ref_cond_wav)]
+                )
+                torch.save(
+                    {{
+                        "voice_name": VOICE_NAME,
+                        "gpt_cond_latent": gpt_cond_latent.detach().cpu(),
+                        "speaker_embedding": speaker_embedding.detach().cpu(),
+                    }},
+                    "/content/gemma_voice_xtts_latents.pth",
+                )
+
+        # Move latents to model device if needed
+        _dev = next(xtts_model.parameters()).device
+        gpt_cond_latent = gpt_cond_latent.to(_dev)
+        speaker_embedding = speaker_embedding.to(_dev)
+
         target_n = min(int(SYNTHETIC_CLIPS_COUNT), len(EMBEDDED_ARABIC_PROMPTS))
         print(f"🎙️ التسجيل أقل من 10 دقائق -> جاري توليد {{target_n}} مقطعاً مشكّلاً بصوتك عبر XTTS-v2 ...")
         for i, txt in enumerate(EMBEDDED_ARABIC_PROMPTS[:target_n], start=1):
@@ -997,17 +1249,41 @@ else:
         ),
         code_cell(
             """# @title تدريب Piper VITS وتصدير ملف ONNX النهائي إلى Google Drive
-import glob
+"""
+            + self_heal_config_py
+            + """import glob
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+import torch
 from huggingface_hub import hf_hub_download
 from IPython.display import Audio, display
 
+if SAVE_TO_DRIVE and not Path("/content/drive/MyDrive").exists():
+    from google.colab import drive
+    drive.mount("/content/drive")
+    os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
+
+DATASET_DIR = Path("/content/piper_dataset")
+WAVS_DIR = DATASET_DIR / "wavs"
+META_CSV = DATASET_DIR / "metadata.csv"
+
 if NEED_PIPER:
+    if not META_CSV.exists() or not WAVS_DIR.exists():
+        raise FileNotFoundError(
+            "ملف بيانات التدريب /content/piper_dataset/metadata.csv غير موجود. "
+            "شغّل الخلية رقم 5 أولاً لتجهيز المقاطع الصوتية ثم أعد تشغيل هذه الخلية."
+        )
+
+    piper_src = "/content/piper1-gpl/src"
+    if Path(piper_src).exists() and piper_src not in sys.path:
+        sys.path.insert(0, piper_src)
+    sub_env = {**os.environ, "PYTHONPATH": f"{piper_src}:{os.environ.get('PYTHONPATH', '')}".rstrip(":")}
+
     # Free XTTS GPU memory before launching Piper training
-    if xtts_model is not None:
+    if globals().get("xtts_model") is not None:
         del xtts_model
         xtts_model = None
         if torch.cuda.is_available():
@@ -1045,7 +1321,7 @@ if NEED_PIPER:
         "--trainer.default_root_dir", str(run_root),
     ]
     print("🚀 بدء تدريب Piper1-GPL ...")
-    subprocess.check_call(train_cmd)
+    subprocess.check_call(train_cmd, env=sub_env)
 
     # Pick latest checkpoint (prefer last.ckpt, else most recent *.ckpt)
     ckpt_candidates = sorted(
@@ -1057,11 +1333,14 @@ if NEED_PIPER:
     best_ckpt = ckpt_candidates[0]
     print(f"📦 جاري تصدير ONNX من: {best_ckpt}")
 
-    subprocess.check_call([
-        sys.executable, "-m", "piper_tts.train.export_onnx",
-        "--checkpoint", str(best_ckpt),
-        "--output-file", str(final_onnx),
-    ])
+    subprocess.check_call(
+        [
+            sys.executable, "-m", "piper_tts.train.export_onnx",
+            "--checkpoint", str(best_ckpt),
+            "--output-file", str(final_onnx),
+        ],
+        env=sub_env,
+    )
     print(f"🎉 تم تصدير الصوت الأوفلاين بنجاح: {final_onnx.name} ({round(final_onnx.stat().st_size / 1024**2, 1)} MB)")
 
     # Quick live synthesis test from the exported ONNX file
