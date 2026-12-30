@@ -88,6 +88,8 @@ def validate_notebook_ast(nb: dict[str, Any], name: str) -> None:
             ast.parse(code, filename=f"{name}[cell_{idx}]")
         except SyntaxError as exc:
             raise SyntaxError(f"AST error in {name} cell {idx}: {exc}") from exc
+        if "{{" in raw or "}}" in raw:
+            raise ValueError(f"Literal double brace found in {name} cell {idx}")
 
 
 def build_gemma4_notebook(seed_lines: list[str]) -> dict[str, Any]:
@@ -791,9 +793,6 @@ NEED_XTTS_EXPORT = "XTTS" in TRAINING_TARGET
     return clean_path, dur_sec
 """
 
-    def _double_braces(src: str) -> str:
-        return src.replace("{", "{{").replace("}", "}}")
-
     cells = [
         md_cell(
             """# تدريب الصوت العربي المخصص (XTTS-v2 + Piper ONNX أوفلاين للجوال)
@@ -938,18 +937,39 @@ if SAVE_TO_DRIVE and not Path("/content/drive/MyDrive").exists():
     drive.mount("/content/drive")
     os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
 
-print("📦 تثبيت حزم النظام (espeak-ng, ffmpeg, build tools, python3-dev)...")
-subprocess.check_call(["apt-get", "update", "-qq"])
-subprocess.check_call([
-    "apt-get", "install", "-y", "-qq",
-    "espeak-ng", "ffmpeg", "build-essential", "cmake", "ninja-build", "python3-dev"
-])
+import glob
+import importlib.util
+import shutil
+
+if shutil.which("espeak-ng") is None or shutil.which("ffmpeg") is None:
+    print("📦 تثبيت حزم النظام (espeak-ng, ffmpeg, build tools, python3-dev)...")
+    subprocess.check_call(["apt-get", "update", "-qq"])
+    subprocess.check_call([
+        "apt-get", "install", "-y", "-qq",
+        "espeak-ng", "ffmpeg", "build-essential", "cmake", "ninja-build", "python3-dev"
+    ])
+else:
+    print("⚡ حزم النظام (espeak-ng, ffmpeg) مثبّتة مسبقاً — تم التخطي.")
 
 def _pip(args):
     subprocess.check_call([sys.executable, "-m", "pip", "install", "-q"] + args)
 
-print("📦 تثبيت coqui-tts و faster-whisper و soundfile و librosa ...")
-_pip(["coqui-tts", "faster-whisper", "soundfile", "librosa", "huggingface_hub", "onnxruntime"])
+_missing_pkgs = [
+    pkg for mod, pkg in (
+        ("TTS", "coqui-tts"),
+        ("faster_whisper", "faster-whisper"),
+        ("soundfile", "soundfile"),
+        ("librosa", "librosa"),
+        ("huggingface_hub", "huggingface_hub"),
+        ("onnxruntime", "onnxruntime"),
+    )
+    if importlib.util.find_spec(mod) is None
+]
+if _missing_pkgs:
+    print(f"📦 تثبيت المكتبات الناقصة: {_missing_pkgs} ...")
+    _pip(_missing_pkgs)
+else:
+    print("⚡ مكتبات الصوت (coqui-tts, faster-whisper, onnxruntime) مثبّتة مسبقاً — تم التخطي.")
 
 if NEED_PIPER:
     piper_dir = Path("/content/piper1-gpl")
@@ -959,10 +979,15 @@ if NEED_PIPER:
             "git", "clone", "--depth=1",
             "https://github.com/OHF-Voice/piper1-gpl.git", str(piper_dir)
         ])
-    print("🔧 تثبيت piper1-gpl[train] وبناء إضافة monotonic_align ...")
-    _pip(["-e", f"{piper_dir}[train]"])
-    subprocess.check_call(["bash", "build_monotonic_align.sh"], cwd=str(piper_dir))
-    subprocess.check_call([sys.executable, "setup.py", "build_ext", "--inplace"], cwd=str(piper_dir))
+    _mono_so = glob.glob(str(piper_dir / "src/piper_tts/train/vits/monotonic_align/monotonic_align/core*.so"))
+    _espeak_so = glob.glob(str(piper_dir / "src/piper_tts/espeakbridge*.so"))
+    if _mono_so and _espeak_so:
+        print("⚡ piper1-gpl مبني وجاهز مسبقاً — تم تخطي إعادة البناء.")
+    else:
+        print("🔧 تثبيت piper1-gpl[train] وبناء إضافة monotonic_align ...")
+        _pip(["-e", f"{piper_dir}[train]"])
+        subprocess.check_call(["bash", "build_monotonic_align.sh"], cwd=str(piper_dir))
+        subprocess.check_call([sys.executable, "setup.py", "build_ext", "--inplace"], cwd=str(piper_dir))
     piper_src = str(piper_dir / "src")
     if piper_src not in sys.path:
         sys.path.insert(0, piper_src)
@@ -1083,7 +1108,7 @@ else:
 - **استرجاع تلقائي:** حتى لو انقطع الاتصال وأُعيد تشغيل الجلسة، تستعيد هذه الخلية الملف الصوتي والبصمة الصوتية تلقائياً دون `NameError`."""
         ),
         code_cell(
-            f"""# @title تجهيز مقاطع WAV وملف metadata.csv لتدريب Piper
+            """# @title تجهيز مقاطع WAV وملف metadata.csv لتدريب Piper
 import csv
 import os
 import shutil
@@ -1095,21 +1120,25 @@ import soundfile as sf
 import torch
 
 os.environ["COQUI_TOS_AGREED"] = "1"
-
-{_double_braces(self_heal_config_py)}
-
+"""
+            + self_heal_config_py
+            + """
 if SAVE_TO_DRIVE and not Path("/content/drive/MyDrive").exists():
     from google.colab import drive
     drive.mount("/content/drive")
     os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
 
 if "ensure_clean_voice_wav" not in globals():
-{chr(10).join("    " + ln for ln in _double_braces(ensure_clean_helper_py).splitlines())}
+"""
+            + "\n".join("    " + ln for ln in ensure_clean_helper_py.splitlines())
+            + """
 
 clean_wav_path, clean_duration_sec = ensure_clean_voice_wav()
-print(f"🎧 مدة الصوت الصافية الجاهزة لبناء البيانات: {{round(clean_duration_sec, 1)}} ثانية")
+print(f"🎧 مدة الصوت الصافية الجاهزة لبناء البيانات: {round(clean_duration_sec, 1)} ثانية")
 
-{embedded_prompts_py}
+"""
+            + embedded_prompts_py
+            + """
 
 DATASET_DIR = Path("/content/piper_dataset")
 WAVS_DIR = DATASET_DIR / "wavs"
@@ -1137,7 +1166,7 @@ if NEED_PIPER:
             ]
             found_latents = next((p for p in latents_candidates if p.exists()), None)
             if found_latents is not None:
-                print(f"♻️ استرجاع البصمة الصوتية من: {{found_latents}}")
+                print(f"♻️ استرجاع البصمة الصوتية من: {found_latents}")
                 data_lat = torch.load(str(found_latents), map_location="cpu", weights_only=False)
                 gpt_cond_latent = data_lat["gpt_cond_latent"]
                 speaker_embedding = data_lat["speaker_embedding"]
@@ -1155,11 +1184,11 @@ if NEED_PIPER:
                     audio_path=[str(ref_cond_wav)]
                 )
                 torch.save(
-                    {{
+                    {
                         "voice_name": VOICE_NAME,
                         "gpt_cond_latent": gpt_cond_latent.detach().cpu(),
                         "speaker_embedding": speaker_embedding.detach().cpu(),
-                    }},
+                    },
                     "/content/gemma_voice_xtts_latents.pth",
                 )
 
@@ -1169,7 +1198,7 @@ if NEED_PIPER:
         speaker_embedding = speaker_embedding.to(_dev)
 
         target_n = min(int(SYNTHETIC_CLIPS_COUNT), len(EMBEDDED_ARABIC_PROMPTS))
-        print(f"🎙️ التسجيل أقل من 10 دقائق -> جاري توليد {{target_n}} مقطعاً مشكّلاً بصوتك عبر XTTS-v2 ...")
+        print(f"🎙️ التسجيل أقل من 10 دقائق -> جاري توليد {target_n} مقطعاً مشكّلاً بصوتك عبر XTTS-v2 ...")
         for i, txt in enumerate(EMBEDDED_ARABIC_PROMPTS[:target_n], start=1):
             try:
                 out = xtts_model.inference(
@@ -1183,13 +1212,13 @@ if NEED_PIPER:
                 wav_22k = librosa.resample(wav_24k, orig_sr=24000, target_sr=22050)
                 if len(wav_22k) < int(0.6 * 22050) or len(wav_22k) > int(18.0 * 22050):
                     continue
-                clip_name = f"utt_{{i:04d}}.wav"
+                clip_name = f"utt_{i:04d}.wav"
                 sf.write(str(WAVS_DIR / clip_name), wav_22k, 22050, subtype="PCM_16")
                 rows.append((clip_name, txt))
                 if i % 25 == 0 or i == target_n:
-                    print(f"   ✓ تم توليد {{i}}/{{target_n}}")
+                    print(f"   ✓ تم توليد {i}/{target_n}")
             except Exception as exc:
-                print(f"   ⚠️ تخطي الجملة {{i}}: {{exc}}")
+                print(f"   ⚠️ تخطي الجملة {i}: {exc}")
     else:
         print("✂️ التسجيل طويل (>= 10 دقائق) -> جاري التقطيع عند السكتات والتفريغ بـ faster-whisper ...")
         from faster_whisper import WhisperModel
@@ -1212,10 +1241,10 @@ if NEED_PIPER:
             segments.append((buf_start, buf_end))
 
         whisper = WhisperModel("large-v3-turbo", device="cuda" if torch.cuda.is_available() else "cpu", compute_type="float16" if torch.cuda.is_available() else "int8")
-        print(f"   تم العثور على {{len(segments)}} مقطعاً، جاري تفريغها بالعربية ...")
+        print(f"   تم العثور على {len(segments)} مقطعاً، جاري تفريغها بالعربية ...")
         for i, (s, e) in enumerate(segments, start=1):
             clip = audio_full[s:e]
-            clip_name = f"utt_{{i:04d}}.wav"
+            clip_name = f"utt_{i:04d}.wav"
             clip_path = WAVS_DIR / clip_name
             sf.write(str(clip_path), clip, 22050, subtype="PCM_16")
             segs, _ = whisper.transcribe(str(clip_path), language="ar", beam_size=5)
@@ -1225,14 +1254,14 @@ if NEED_PIPER:
             else:
                 clip_path.unlink(missing_ok=True)
             if i % 25 == 0 or i == len(segments):
-                print(f"   ✓ فُرّغ {{i}}/{{len(segments)}}")
+                print(f"   ✓ فُرّغ {i}/{len(segments)}")
 
     with META_CSV.open("w", encoding="utf-8", newline="") as fh:
         for fname, txt in rows:
             clean_txt = txt.replace("|", " ").replace("\\n", " ").strip()
-            fh.write(f"{{fname}}|{{clean_txt}}\\n")
+            fh.write(f"{fname}|{clean_txt}\\n")
 
-    print(f"✅ اكتمل بناء مجموعة التدريب: {{len(rows)}} مقطعاً في {{META_CSV}}")
+    print(f"✅ اكتمل بناء مجموعة التدريب: {len(rows)} مقطعاً في {META_CSV}")
     if len(rows) < 20:
         raise RuntimeError("عدد المقاطع الصالحة قليل جداً (< 20). تأكد من وضوح الصوت ثم أعد المحاولة.")
 else:
@@ -1304,6 +1333,10 @@ if NEED_PIPER:
     config_json = Path(f"/content/ar_SA-{VOICE_NAME}-medium.onnx.json")
     final_onnx = Path(f"/content/ar_SA-{VOICE_NAME}-medium.onnx")
 
+    n_rows = sum(1 for l in META_CSV.read_text(encoding="utf-8").splitlines() if l.strip())
+    piper_bs = "16" if n_rows >= 64 else ("8" if n_rows >= 24 else "4")
+    print(f"📊 عدد مقاطع التدريب: {n_rows} | batch_size={piper_bs}")
+
     train_cmd = [
         sys.executable, "-m", "piper_tts.train", "fit",
         "--data.voice_name", VOICE_NAME,
@@ -1313,7 +1346,7 @@ if NEED_PIPER:
         "--data.espeak_voice", "ar",
         "--data.cache_dir", str(cache_dir),
         "--data.config_path", str(config_json),
-        "--data.batch_size", "16",
+        "--data.batch_size", piper_bs,
         "--data.length_bucketing", "true",
         "--model.mos_metric", "none",
         "--model.warmstart_ckpt", str(ckpt_base),
