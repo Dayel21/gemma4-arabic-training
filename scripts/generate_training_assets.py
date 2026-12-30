@@ -97,186 +97,171 @@ def build_gemma4_notebook(seed_lines: list[str]) -> dict[str, Any]:
         f"    {repr(line)}," for line in seed_lines
     ) + "\n]"
 
-    cells = [
-        md_cell(
-            """# تدريب Gemma 4 E4B (Uncensored) على الفصحى واللهجة الخليجية
+    # Shared self-healing config loader for Cells 2-7 (no outer f-string interpolation)
+    self_heal_gemma_config_py = """import json as _json
+import os as _os
+import shutil as _shutil
+from pathlib import Path as _Path
 
-هذا النوتبوك جاهز للتشغيل **مباشرة من متصفح الجوال** على **Google Colab**.
-إذا كان لديك اشتراك **Gemini Pro (Google AI Pro)** ستحصل تلقائياً على **200 وحدة حوسبة شهرية في Colab** تتيح لك اختيار كروت **`L4 GPU` أو `A100 GPU`** (يخلص التدريب في ~15–20 دقيقة تقريباً) بالإضافة إلى **`T4 GPU`**.
+_GEMMA_CFG_PATH = _Path("/content/gemma4_config.json")
+_DEFAULT_DRIVE_OUT = "/content/drive/MyDrive/Gemma4_Uncensored_Arabic"
+_DEFAULT_PRESETS = [
+    "huihui-ai/Huihui-gemma-4-E4B-it-abliterated",
+    "prithivMLmods/gemma-4-E4B-it-Uncensored-MAX",
+    "llmfan46/gemma-4-E4B-it-ultra-uncensored-heretic",
+    "InfinimindCreations/gemma-4-E4B-it-uncensored",
+    "HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive",
+    "unsloth/gemma-4-E4B-it",
+    "unsloth/gemma-4-E2B-it",
+]
 
-### خطوات سريعة من جوالك:
-1. من القائمة العلوية اختر: **Runtime ← Change runtime type ← L4 GPU** (أو **`A100 GPU`** لمشتركي Gemini Pro، أو **`T4 GPU`**).
-2. في الخلية الأولى بالأسفل يمكنك **تحديد النسخة (Uncensored)** التي تريد تدريبها أو كتابة أي مسار مخصص.
-3. اضغط **Runtime ← Run all** واتركه يعمل حتى يحفظ النسخة المدربة تلقائياً في **Google Drive** ثم يفصل الجلسة للحفاظ على رصيد وحداتك.
+_gcfg = {}
+if _GEMMA_CFG_PATH.exists():
+    try:
+        _gcfg = _json.loads(_GEMMA_CFG_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        _gcfg = {}
 
-> **تنبيه مهم:** هذه الصفحة مخصصة للتدريب فقط (تصدير `GGUF` / `SafeTensors` / `LoRA`)."""
-        ),
-        code_cell(
-            """# @title 1️⃣ إعدادات التدريب وتحديد النسخة (عدّل ما يناسبك ثم شغّل الكل)
-BASE_MODEL = "huihui-ai/Huihui-gemma-4-E4B-it-abliterated" # @param ["huihui-ai/Huihui-gemma-4-E4B-it-abliterated", "prithivMLmods/gemma-4-E4B-it-Uncensored-MAX", "llmfan46/gemma-4-E4B-it-ultra-uncensored-heretic", "InfinimindCreations/gemma-4-E4B-it-uncensored", "HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive", "unsloth/gemma-4-E4B-it", "unsloth/gemma-4-E2B-it"]
-CUSTOM_MODEL_PATH = "" # @param {type:"string"}
-DATASET_MODE = "البذرة المتقنة + بيانات عربية مفتوحة (موصى به)" # @param ["البذرة المتقنة + بيانات عربية مفتوحة (موصى به)", "البذرة المتقنة فقط (سريع)", "ملف JSONL خاص أرفعه بنفسي"]
-DIALECT_BALANCE = "متوازن: فصحى + خليجي (50/50)" # @param ["متوازن: فصحى + خليجي (50/50)", "تركيز أكبر على اللهجة الخليجية (70/30)", "تركيز أكبر على الفصحى (70/30)"]
-NUM_EPOCHS = 2 # @param {type:"slider", min:1, max:5, step:1}
-LORA_RANK = 16 # @param [8, 16, 32] {type:"raw"}
-LEARNING_RATE = 2e-4 # @param {type:"number"}
-MAX_EXTERNAL_SAMPLES = 1200 # @param {type:"slider", min:300, max:3000, step:300}
-SEED_REPEAT = 5 # @param {type:"slider", min:1, max:10, step:1}
-EXPORT_FORMAT = "GGUF Q4_K_M للجوال (~4.5GB) + LoRA" # @param ["GGUF Q4_K_M للجوال (~4.5GB) + LoRA", "GGUF Q8_0 عالي الدقة (~8GB) + LoRA", "Merged 16-bit SafeTensors + LoRA", "LoRA Adapter فقط"]
-SAVE_TO_DRIVE = True # @param {type:"boolean"}
-DRIVE_OUTPUT_DIR = "/content/drive/MyDrive/Gemma4_Uncensored_Arabic" # @param {type:"string"}
-AUTO_DISCONNECT_GPU = True # @param {type:"boolean"}
+_want_drive = bool(globals().get("SAVE_TO_DRIVE", _gcfg.get("SAVE_TO_DRIVE", True)))
+_drive_out_guess = str(globals().get("DRIVE_OUTPUT_DIR", _gcfg.get("DRIVE_OUTPUT_DIR", _DEFAULT_DRIVE_OUT)))
 
-SELECTED_MODEL = CUSTOM_MODEL_PATH.strip() or BASE_MODEL
-print(f"✅ النسخة المختارة للتدريب: {SELECTED_MODEL}")
-print(f"📚 وضع البيانات: {DATASET_MODE}")
-print(f"🗣️ توازن اللهجة: {DIALECT_BALANCE}")
-print(f"💾 صيغة التصدير: {EXPORT_FORMAT}")
-print(f"🔌 فصل GPU تلقائياً بعد الحفظ: {AUTO_DISCONNECT_GPU}")
-""",
-            title="form",
-        ),
-        md_cell(
-            """## 2️⃣ ربط Google Drive وتثبيت مكتبات Unsloth الخاصة بـ Gemma 4
-تستخدم هذه الخلية تسلسل التثبيت الرسمي المتوافق مع **Gemma 4** و `transformers==5.5.0` في Colab (يستغرق عادةً 2 إلى 4 دقائق)."""
-        ),
-        code_cell(
-            """# @title ربط Google Drive وتثبيت المكتبات
-import importlib.metadata as _md
-import os
-import subprocess
-import sys
+if _want_drive and not _Path("/content/drive/MyDrive").exists():
+    try:
+        from google.colab import drive as _drive
+        _drive.mount("/content/drive")
+    except Exception as _mnt_exc:
+        print(f"⚠️ تعذّر ربط Google Drive تلقائياً: {_mnt_exc}")
 
-if SAVE_TO_DRIVE:
-    from google.colab import drive
-    drive.mount("/content/drive")
-    os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
-    print(f"📁 تم ربط Google Drive: {DRIVE_OUTPUT_DIR}")
+_drive_cfg_path = _Path(_drive_out_guess) / "gemma4_config.json"
+if not _gcfg and _want_drive and _drive_cfg_path.exists():
+    try:
+        _gcfg = _json.loads(_drive_cfg_path.read_text(encoding="utf-8"))
+        _GEMMA_CFG_PATH.write_text(_json.dumps(_gcfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"♻️ تم استرجاع إعدادات التدريب تلقائياً من Google Drive: {_drive_cfg_path}")
+    except Exception:
+        _gcfg = {}
 
-def _pip_run(args):
-    cmd = [sys.executable, "-m", "pip", "install", "-q"] + args
-    print("▶", " ".join(cmd))
-    subprocess.check_call(cmd)
+if "BASE_MODEL" not in globals():
+    BASE_MODEL = _gcfg.get("BASE_MODEL", _DEFAULT_PRESETS[0])
+if "CUSTOM_MODEL_PATH" not in globals():
+    CUSTOM_MODEL_PATH = _gcfg.get("CUSTOM_MODEL_PATH", "")
+if "DATASET_MODE" not in globals():
+    DATASET_MODE = _gcfg.get("DATASET_MODE", "البذرة المتقنة + بيانات عربية مفتوحة (موصى به)")
+if "DIALECT_BALANCE" not in globals():
+    DIALECT_BALANCE = _gcfg.get("DIALECT_BALANCE", "متوازن: فصحى + خليجي (50/50)")
+if "NUM_EPOCHS" not in globals():
+    NUM_EPOCHS = int(_gcfg.get("NUM_EPOCHS", 2))
+if "LORA_RANK" not in globals():
+    LORA_RANK = int(_gcfg.get("LORA_RANK", 16))
+if "LEARNING_RATE" not in globals():
+    LEARNING_RATE = float(_gcfg.get("LEARNING_RATE", 2e-4))
+if "MAX_EXTERNAL_SAMPLES" not in globals():
+    MAX_EXTERNAL_SAMPLES = int(_gcfg.get("MAX_EXTERNAL_SAMPLES", 1200))
+if "SEED_REPEAT" not in globals():
+    SEED_REPEAT = int(_gcfg.get("SEED_REPEAT", 5))
+if "EXPORT_FORMAT" not in globals():
+    EXPORT_FORMAT = _gcfg.get("EXPORT_FORMAT", "GGUF Q4_K_M للجوال (~4.5GB) + LoRA")
+if "SAVE_TO_DRIVE" not in globals():
+    SAVE_TO_DRIVE = bool(_gcfg.get("SAVE_TO_DRIVE", True))
+if "DRIVE_OUTPUT_DIR" not in globals():
+    DRIVE_OUTPUT_DIR = _gcfg.get("DRIVE_OUTPUT_DIR", _DEFAULT_DRIVE_OUT)
+if "AUTO_DISCONNECT_GPU" not in globals():
+    AUTO_DISCONNECT_GPU = bool(_gcfg.get("AUTO_DISCONNECT_GPU", True))
 
-in_colab = "COLAB_" in "".join(os.environ.keys())
-if in_colab:
-    _pip_run(["sentencepiece", "protobuf", "datasets==4.3.0", "huggingface_hub>=0.34.0", "hf_transfer"])
-    _pip_run(["--no-deps", "unsloth_zoo", "bitsandbytes", "accelerate", "peft", "trl", "triton", "unsloth"])
-    subprocess.check_call(["unsloth", "install-kernels"])
-    _pip_run(["--no-deps", "--upgrade", "torchao>=0.16.0", "timm"])
-else:
-    _pip_run(["unsloth", "timm"])
+SELECTED_MODEL = str(_gcfg.get("SELECTED_MODEL") or CUSTOM_MODEL_PATH.strip() or BASE_MODEL)
+if CUSTOM_MODEL_PATH.strip():
+    SELECTED_MODEL = CUSTOM_MODEL_PATH.strip()
+MAX_SEQ_LENGTH = int(_gcfg.get("MAX_SEQ_LENGTH", 2048))
 
-_pip_run(["--no-deps", "transformers==5.5.0", "tokenizers>=0.22.0,<=0.23.0"])
-_pip_run(["huggingface_hub>=1.5.0,<2.0"])
+if SAVE_TO_DRIVE and _Path("/content/drive/MyDrive").exists():
+    _os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
+    if _GEMMA_CFG_PATH.exists():
+        try:
+            _shutil.copy2(str(_GEMMA_CFG_PATH), str(_Path(DRIVE_OUTPUT_DIR) / "gemma4_config.json"))
+        except Exception:
+            pass
+"""
 
-try:
-    _tv = tuple(int(x) for x in _md.version("torch").split("+")[0].split(".")[:2])
-except Exception:
-    _tv = (2, 11)
-_torchcodec = {
-    (2, 11): "torchcodec>=0.11.0",
-    (2, 10): "torchcodec==0.10.*",
-    (2, 9): "torchcodec==0.9.*",
-    (2, 8): "torchcodec==0.7.*",
-    (2, 7): "torchcodec==0.5.*",
-}.get(_tv, "torchcodec>=0.12.0" if _tv >= (2, 12) else "torchcodec")
-try:
-    _pip_run([_torchcodec])
-except Exception as _exc:
-    print(f"⚠️ تعذر تثبيت {_torchcodec} (غير ضروري للتدريب النصي): {_exc}")
+    ensure_gemma4_packages_py = """def ensure_gemma4_packages():
+    import importlib as _importlib
+    import importlib.metadata as _md
+    import importlib.util as _util
+    import os as _os
+    import subprocess as _subprocess
+    import sys as _sys
 
-import torch
-torch._dynamo.config.recompile_limit = 64
-if torch.cuda.is_available():
-    props = torch.cuda.get_device_properties(0)
-    print(f"🚀 كرت الشاشة جاهز: {props.name} ({round(props.total_memory / 1024**3, 1)} GB VRAM)")
-else:
-    print("⚠️ تنبيه: لم يتم اكتشاف GPU! غيّر نوع Runtime إلى T4 GPU.")
-""",
-            title="form",
-        ),
-        md_cell(
-            """## 3️⃣ تحميل النسخة المحددة وتفعيل LoRA
-يتم تحميل النسخة بضغط 4-bit (QLoRA) لتناسب كرت شاشة Colab المجاني، مع تفعيل التدريب على طبقات اللغة فقط والحفاظ على قدرات النموذج الأصلية في الفهم والاستماع."""
-        ),
-        code_cell(
-            """# @title تحميل النموذج وتجهيز قالب محادثة Gemma 4
-from unsloth import FastModel
-from unsloth.chat_templates import get_chat_template
-import torch
+    _has_unsloth = _util.find_spec("unsloth") is not None
+    try:
+        _tf_ver = _md.version("transformers")
+    except Exception:
+        _tf_ver = ""
 
-MAX_SEQ_LENGTH = 2048
+    if _has_unsloth and _tf_ver == "5.5.0":
+        print("⚡ مكتبات Unsloth و transformers==5.5.0 مثبّتة وجاهزة مسبقاً — تم تخطي إعادة التثبيت.")
+    else:
+        def _pip_run(args):
+            cmd = [_sys.executable, "-m", "pip", "install", "-q"] + args
+            print("▶", " ".join(cmd))
+            _subprocess.check_call(cmd)
 
-# Optional HF token if loading a gated/private repo
-hf_token = None
-try:
-    from google.colab import userdata
-    hf_token = userdata.get("HF_TOKEN")
-except Exception:
-    hf_token = os.environ.get("HF_TOKEN") or None
+        in_colab = "COLAB_" in "".join(_os.environ.keys())
+        if in_colab:
+            _pip_run(["sentencepiece", "protobuf", "datasets==4.3.0", "huggingface_hub>=0.34.0", "hf_transfer"])
+            _pip_run(["--no-deps", "unsloth_zoo", "bitsandbytes", "accelerate", "peft", "trl", "triton", "unsloth"])
+            _subprocess.check_call(["unsloth", "install-kernels"])
+            _pip_run(["--no-deps", "--upgrade", "torchao>=0.16.0", "timm"])
+        else:
+            _pip_run(["unsloth", "timm"])
 
-print(f"⏳ جاري تحميل: {SELECTED_MODEL} ...")
-model, tokenizer = FastModel.from_pretrained(
-    model_name=SELECTED_MODEL,
-    dtype=None,
-    max_seq_length=MAX_SEQ_LENGTH,
-    load_in_4bit=True,
-    full_finetuning=False,
-    token=hf_token,
-)
+        _pip_run(["--no-deps", "transformers==5.5.0", "tokenizers>=0.22.0,<=0.23.0"])
+        _pip_run(["huggingface_hub>=1.5.0,<2.0"])
 
-model = FastModel.get_peft_model(
-    model,
-    finetune_vision_layers=False,
-    finetune_language_layers=True,
-    finetune_attention_modules=True,
-    finetune_mlp_modules=True,
-    r=int(LORA_RANK),
-    lora_alpha=int(LORA_RANK),
-    lora_dropout=0,
-    bias="none",
-    random_state=3407,
-)
+        import torch as _torch_tmp
+        try:
+            _tv = tuple(int(x) for x in _md.version("torch").split("+")[0].split(".")[:2])
+        except Exception:
+            _tv = (2, 11)
+        _torchcodec = {
+            (2, 11): "torchcodec>=0.11.0",
+            (2, 10): "torchcodec==0.10.*",
+            (2, 9): "torchcodec==0.9.*",
+            (2, 8): "torchcodec==0.7.*",
+            (2, 7): "torchcodec==0.5.*",
+        }.get(_tv, "torchcodec>=0.12.0" if _tv >= (2, 12) else "torchcodec")
+        try:
+            if _util.find_spec("torchcodec") is None and _torch_tmp.__version__:
+                _pip_run([_torchcodec])
+        except Exception as _exc:
+            print(f"⚠️ تعذر تثبيت {_torchcodec} (غير ضروري للتدريب النصي): {_exc}")
+        _importlib.invalidate_caches()
 
-tokenizer = get_chat_template(
-    tokenizer,
-    chat_template="gemma-4",
-)
-print("✅ تم تحميل النموذج وتفعيل طبقات LoRA بنجاح!")
-""",
-            title="form",
-        ),
-        md_cell(
-            """## 4️⃣ تجهيز ودمج بيانات الفصحى واللهجة الخليجية (مضمّنة بالكامل)
-يحتوي النوتبوك تلقائياً على **129 محادثة منتقاة** بين الفصحى واللهجة الخليجية الطبيعية (بصياغة نظيفة خالية من الرموز التنسيقية لتناسب النطق الصوتي لاحقاً)، ويمكنه دمجها مع بيانات عربية مفتوحة من Hugging Face."""
-        ),
-        code_cell(
-            f"""# @title بناء وتنظيف مجموعة البيانات وتطبيق قالب Gemma 4
-import json
-import random
-import re
-from collections import Counter
-from pathlib import Path
-from datasets import Dataset, load_dataset
+    import torch as _torch
+    _torch._dynamo.config.recompile_limit = 64
+"""
 
-DEFAULT_SYSTEM_PROMPT = (
-    "أنت مساعد ذكي يتحدث العربية الفصحى واللهجة الخليجية بطلاقة وطبيعية. "
-    "جاوب بنفس أسلوب ولهجة المتحدث بصياغة سلسة وواضحة مناسبة للنطق الصوتي "
-    "المباشر دون رموز تنسيق."
-)
-
-{embedded_seed_py}
-
-def clean_for_speech(text: str) -> str:
+    cell4_code = (
+        "# @title بناء وتنظيف مجموعة البيانات وتطبيق قالب Gemma 4\n"
+        + self_heal_gemma_config_py
+        + "\nimport json\nimport random\nimport re\nfrom collections import Counter\nfrom pathlib import Path\nfrom datasets import Dataset, load_dataset\n\n"
+        + "_tok = globals().get(\"tokenizer\")\n"
+        + "if _tok is None:\n"
+        + "    raise RuntimeError(\"لم يتم تحميل النموذج والمحزّم (tokenizer) بعد — شغّل الخلية رقم 3 أولاً ثم أعد تشغيل هذه الخلية.\")\n\n"
+        + "DEFAULT_SYSTEM_PROMPT = (\n"
+        + "    \"أنت مساعد ذكي يتحدث العربية الفصحى واللهجة الخليجية بطلاقة وطبيعية. \"\n"
+        + "    \"جاوب بنفس أسلوب ولهجة المتحدث بصياغة سلسة وواضحة مناسبة للنطق الصوتي \"\n"
+        + "    \"المباشر دون رموز تنسيق.\"\n"
+        + ")\n\n"
+        + embedded_seed_py
+        + "\n\n"
+        + """def clean_for_speech(text: str) -> str:
     if not text:
         return ""
     out = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
     out = re.sub(r"https?://\\S+|www\\.\\S+", "", out, flags=re.IGNORECASE)
     out = re.sub(r"`([^`]+)`", r"\\1", out)
-    out = re.sub(r"^\\s*#{{1,6}}\\s+", "", out, flags=re.MULTILINE)
-    out = re.sub(r"\\*{{1,3}}([^*]+)\\*{{1,3}}", r"\\1", out)
-    out = re.sub(r"_{{1,2}}([^_]+)_{{1,2}}", r"\\1", out)
+    out = re.sub(r"^\\s*#{1,6}\\s+", "", out, flags=re.MULTILINE)
+    out = re.sub(r"\\*{1,3}([^*]+)\\*{1,3}", r"\\1", out)
+    out = re.sub(r"_{1,2}([^_]+)_{1,2}", r"\\1", out)
     out = re.sub(r"^\\s*[-*•]\\s+", "", out, flags=re.MULTILINE)
     out = re.sub(r"^\\s*\\d+[\\.\\)]\\s+", "", out, flags=re.MULTILINE)
     out = out.replace("**", "").replace("*", "").replace("#", "").replace("`", "")
@@ -300,7 +285,7 @@ def has_arabic(text: str) -> bool:
 def load_seed_records(path: Path):
     if not path.exists():
         path.write_text("\\n".join(EMBEDDED_SEED_LINES) + "\\n", encoding="utf-8")
-        print(f"📝 تم إنشاء ملف البذرة تلقائياً: {{path}} ({{len(EMBEDDED_SEED_LINES)}} محادثة)")
+        print(f"📝 تم إنشاء ملف البذرة تلقائياً: {path} ({len(EMBEDDED_SEED_LINES)} محادثة)")
     rows = []
     for raw in path.read_text(encoding="utf-8").splitlines():
         if not raw.strip():
@@ -310,8 +295,8 @@ def load_seed_records(path: Path):
         for t in obj["conversations"]:
             role = t["role"]
             content = clean_for_speech(t["content"]) if role == "assistant" else t["content"].strip()
-            convos.append({{"role": role, "content": content}})
-        rows.append({{"dialect": obj.get("dialect", "msa"), "conversations": convos}})
+            convos.append({"role": role, "content": content})
+        rows.append({"dialect": obj.get("dialect", "msa"), "conversations": convos})
     return rows
 
 def extract_pair(row):
@@ -319,7 +304,7 @@ def extract_pair(row):
         inst = str(row.get("instruction") or "").strip()
         inp = str(row.get("input") or "").strip()
         out = str(row.get("output") or "").strip()
-        return (f"{{inst}}\\n{{inp}}".strip() if inp else inst), out
+        return (f"{inst}\\n{inp}".strip() if inp else inst), out
     for key in ("conversations", "messages"):
         if key in row and isinstance(row[key], list):
             u, a = "", ""
@@ -362,7 +347,7 @@ if "بيانات عربية مفتوحة" in DATASET_MODE:
     per_src = max(200, int(MAX_EXTERNAL_SAMPLES) // len(sources))
     for repo, cfg, split in sources:
         try:
-            print(f"🌐 سحب عينات من {{repo}} ...")
+            print(f"🌐 سحب عينات من {repo} ...")
             ds_stream = load_dataset(repo, cfg, split=split, streaming=True) if cfg else load_dataset(repo, split=split, streaming=True)
             kept = 0
             for item in ds_stream:
@@ -380,18 +365,18 @@ if "بيانات عربية مفتوحة" in DATASET_MODE:
                 if not has_arabic(u) or not has_arabic(a):
                     continue
                 d_label = "gulf" if any(m in u or m in a for m in GULF_MARKERS) else "msa"
-                external_records.append({{
+                external_records.append({
                     "dialect": d_label,
                     "conversations": [
-                        {{"role": "system", "content": DEFAULT_SYSTEM_PROMPT}},
-                        {{"role": "user", "content": u}},
-                        {{"role": "assistant", "content": a}},
+                        {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+                        {"role": "user", "content": u},
+                        {"role": "assistant", "content": a},
                     ],
-                }})
+                })
                 kept += 1
-            print(f"   ✓ أُخذت {{kept}} عينة نظيفة من {{repo}}")
+            print(f"   ✓ أُخذت {kept} عينة نظيفة من {repo}")
         except Exception as exc:
-            print(f"   ⚠️ تم تخطي {{repo}}: {{exc}}")
+            print(f"   ⚠️ تم تخطي {repo}: {exc}")
 
 rng = random.Random(3407)
 msa_seed = [r for r in seed_records if r["dialect"] == "msa"]
@@ -413,8 +398,6 @@ if external_records:
         rng.shuffle(ext_msa)
         combined.extend(ext_msa[:min(len(ext_msa), max(len(gulf_seed) * gulf_m // 2, 300))])
         combined.extend(ext_gulf)
-    elif "الفصحى" in DIALECT_BALANCE:
-        combined.extend(external_records)
     else:
         combined.extend(external_records)
 
@@ -422,30 +405,272 @@ rng.shuffle(combined)
 print("📊 توزيع اللهجات قبل التنسيق:", dict(Counter(r["dialect"] for r in combined)))
 
 def to_gemma4_text(convo):
-    return tokenizer.apply_chat_template(
+    return _tok.apply_chat_template(
         convo,
         tokenize=False,
         add_generation_prompt=False,
     )
 
 dataset = Dataset.from_list([
-    {{"text": to_gemma4_text(r["conversations"])}}
+    {"text": to_gemma4_text(r["conversations"])}
     for r in combined
 ])
-print(f"✅ إجمالي أمثلة التدريب الجاهزة: {{len(dataset)}}")
+print(f"✅ إجمالي أمثلة التدريب الجاهزة: {len(dataset)}")
 print("\\n--- مثال من النص المنسّق ---")
 print(dataset[0]["text"][:450])
+"""
+    )
+
+    cells = [
+        md_cell(
+            """# تدريب Gemma 4 E4B (Uncensored) على الفصحى واللهجة الخليجية
+
+هذا النوتبوك جاهز للتشغيل **مباشرة من متصفح الجوال** على **Google Colab** مع **حفظ واسترجاع تلقائي للإعدادات والـ LoRA في Google Drive** حتى لو أُعيد تشغيل الجلسة على الجوال!
+إذا كان لديك اشتراك **Gemini Pro (Google AI Pro)** ستحصل تلقائياً على **200 وحدة حوسبة شهرية في Colab** تتيح لك اختيار كروت **`L4 GPU` أو `A100 GPU`** (يخلص التدريب في ~15–20 دقيقة تقريباً) بالإضافة إلى **`T4 GPU`**.
+
+### خطوات سريعة من جوالك:
+1. من القائمة العلوية اختر: **Runtime ← Change runtime type ← L4 GPU** (أو **`A100 GPU`** لمشتركي Gemini Pro، أو **`T4 GPU`**).
+2. في الخلية الأولى بالأسفل يمكنك **تحديد النسخة (Uncensored)** التي تريد تدريبها أو كتابة أي مسار مخصص.
+3. اضغط **Runtime ← Run all** واتركه يعمل حتى يحفظ النسخة المدربة تلقائياً في **Google Drive** ثم يفصل الجلسة للحفاظ على رصيد وحداتك.
+
+> **تنبيه مهم:** هذه الصفحة مخصصة للتدريب فقط (تصدير `GGUF` / `SafeTensors` / `LoRA`)."""
+        ),
+        code_cell(
+            """# @title 1️⃣ إعدادات التدريب وتحديد النسخة (عدّل ما يناسبك ثم شغّل الكل)
+import json
+from pathlib import Path
+
+BASE_MODEL = "huihui-ai/Huihui-gemma-4-E4B-it-abliterated" # @param ["huihui-ai/Huihui-gemma-4-E4B-it-abliterated", "prithivMLmods/gemma-4-E4B-it-Uncensored-MAX", "llmfan46/gemma-4-E4B-it-ultra-uncensored-heretic", "InfinimindCreations/gemma-4-E4B-it-uncensored", "HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive", "unsloth/gemma-4-E4B-it", "unsloth/gemma-4-E2B-it"]
+CUSTOM_MODEL_PATH = "" # @param {type:"string"}
+DATASET_MODE = "البذرة المتقنة + بيانات عربية مفتوحة (موصى به)" # @param ["البذرة المتقنة + بيانات عربية مفتوحة (موصى به)", "البذرة المتقنة فقط (سريع)", "ملف JSONL خاص أرفعه بنفسي"]
+DIALECT_BALANCE = "متوازن: فصحى + خليجي (50/50)" # @param ["متوازن: فصحى + خليجي (50/50)", "تركيز أكبر على اللهجة الخليجية (70/30)", "تركيز أكبر على الفصحى (70/30)"]
+NUM_EPOCHS = 2 # @param {type:"slider", min:1, max:5, step:1}
+LORA_RANK = 16 # @param [8, 16, 32] {type:"raw"}
+LEARNING_RATE = 2e-4 # @param {type:"number"}
+MAX_EXTERNAL_SAMPLES = 1200 # @param {type:"slider", min:300, max:3000, step:300}
+SEED_REPEAT = 5 # @param {type:"slider", min:1, max:10, step:1}
+EXPORT_FORMAT = "GGUF Q4_K_M للجوال (~4.5GB) + LoRA" # @param ["GGUF Q4_K_M للجوال (~4.5GB) + LoRA", "GGUF Q8_0 عالي الدقة (~8GB) + LoRA", "Merged 16-bit SafeTensors + LoRA", "LoRA Adapter فقط"]
+SAVE_TO_DRIVE = True # @param {type:"boolean"}
+DRIVE_OUTPUT_DIR = "/content/drive/MyDrive/Gemma4_Uncensored_Arabic" # @param {type:"string"}
+AUTO_DISCONNECT_GPU = True # @param {type:"boolean"}
+
+SELECTED_MODEL = CUSTOM_MODEL_PATH.strip() or BASE_MODEL
+MAX_SEQ_LENGTH = 2048
+
+_cfg_payload = {
+    "BASE_MODEL": BASE_MODEL,
+    "CUSTOM_MODEL_PATH": CUSTOM_MODEL_PATH,
+    "SELECTED_MODEL": SELECTED_MODEL,
+    "DATASET_MODE": DATASET_MODE,
+    "DIALECT_BALANCE": DIALECT_BALANCE,
+    "NUM_EPOCHS": int(NUM_EPOCHS),
+    "LORA_RANK": int(LORA_RANK),
+    "LEARNING_RATE": float(LEARNING_RATE),
+    "MAX_EXTERNAL_SAMPLES": int(MAX_EXTERNAL_SAMPLES),
+    "SEED_REPEAT": int(SEED_REPEAT),
+    "EXPORT_FORMAT": EXPORT_FORMAT,
+    "SAVE_TO_DRIVE": bool(SAVE_TO_DRIVE),
+    "DRIVE_OUTPUT_DIR": DRIVE_OUTPUT_DIR,
+    "AUTO_DISCONNECT_GPU": bool(AUTO_DISCONNECT_GPU),
+    "MAX_SEQ_LENGTH": int(MAX_SEQ_LENGTH),
+}
+Path("/content/gemma4_config.json").write_text(
+    json.dumps(_cfg_payload, ensure_ascii=False, indent=2),
+    encoding="utf-8",
+)
+if SAVE_TO_DRIVE and Path("/content/drive/MyDrive").exists():
+    out_p = Path(DRIVE_OUTPUT_DIR)
+    out_p.mkdir(parents=True, exist_ok=True)
+    (out_p / "gemma4_config.json").write_text(
+        json.dumps(_cfg_payload, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+print(f"✅ النسخة المختارة للتدريب: {SELECTED_MODEL}")
+print(f"📚 وضع البيانات: {DATASET_MODE}")
+print(f"🗣️ توازن اللهجة: {DIALECT_BALANCE}")
+print(f"💾 صيغة التصدير: {EXPORT_FORMAT}")
+print(f"🔌 فصل GPU تلقائياً بعد الحفظ: {AUTO_DISCONNECT_GPU}")
 """,
             title="form",
         ),
         md_cell(
-            """## 5️⃣ بدء التدريب (مع حساب الخسارة على ردود المساعد فقط)
-> **ملاحظة مطمئنة حول قيمة `loss`:** في نماذج **Gemma 4 E4B** متعددة الوسائط قد يبدأ `loss` حول **`10` إلى `15`** ثم ينزل تدريجياً — هذا سلوك طبيعي تماماً وموثق رسمياً في Unsloth بسبب بنية المفردات والطبقات المدمجة (`PLE`)."""
+            """## 2️⃣ ربط Google Drive وتثبيت مكتبات Unsloth الخاصة بـ Gemma 4
+تستخدم هذه الخلية تسلسل التثبيت الرسمي المتوافق مع **Gemma 4** و `transformers==5.5.0` في Colab، وتتخطى إعادة التثبيت تلقائياً إذا كانت المكتبات جاهزة."""
         ),
         code_cell(
-            """# @title تشغيل التدريب (QLoRA)
+            "# @title ربط Google Drive وتثبيت المكتبات\n"
+            + self_heal_gemma_config_py
+            + "\n"
+            + ensure_gemma4_packages_py
+            + """
+import os
+import shutil
+from pathlib import Path
+
+if SAVE_TO_DRIVE and Path("/content/drive/MyDrive").exists():
+    os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
+    if Path("/content/gemma4_config.json").exists():
+        shutil.copy2("/content/gemma4_config.json", str(Path(DRIVE_OUTPUT_DIR) / "gemma4_config.json"))
+    print(f"📁 تم ربط Google Drive: {DRIVE_OUTPUT_DIR}")
+
+ensure_gemma4_packages()
+
+import torch
+if torch.cuda.is_available():
+    props = torch.cuda.get_device_properties(0)
+    print(f"🚀 كرت الشاشة جاهز: {props.name} ({round(props.total_memory / 1024**3, 1)} GB VRAM)")
+else:
+    print("⚠️ تنبيه: لم يتم اكتشاف GPU! غيّر نوع Runtime إلى L4 أو T4 GPU.")
+""",
+            title="form",
+        ),
+        md_cell(
+            """## 3️⃣ تحميل النسخة المحددة وتفعيل LoRA
+يتم تحميل النسخة بضغط 4-bit (QLoRA) مع تثبيت تلقائي للمكتبات إذا أُعيد تشغيل الجلسة، وبديل تلقائي ذكي إذا تغيّر رابط أحد مستودعات النسخ Uncensored."""
+        ),
+        code_cell(
+            "# @title تحميل النموذج وتجهيز قالب محادثة Gemma 4\n"
+            + self_heal_gemma_config_py
+            + "\n"
+            + ensure_gemma4_packages_py
+            + """
+import json
+import os
+import shutil
+from pathlib import Path
+
+ensure_gemma4_packages()
+
+from unsloth import FastModel
+from unsloth.chat_templates import get_chat_template
+import torch
+
+# Optional HF token if loading a gated/private repo
+hf_token = None
+try:
+    from google.colab import userdata
+    hf_token = userdata.get("HF_TOKEN")
+except Exception:
+    hf_token = os.environ.get("HF_TOKEN") or None
+
+def _is_repo_not_found(exc: Exception) -> bool:
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    return any(k in name or k in msg for k in (
+        "repositorynotfound", "entrynotfound", "404",
+        "is not a local folder", "not found", "does not appear to have a file",
+    ))
+
+def _discover_uncensored_candidates(exclude_repo: str):
+    cands = [
+        r for r in _DEFAULT_PRESETS
+        if r != exclude_repo and ("uncensored" in r.lower() or "abliterated" in r.lower())
+    ]
+    try:
+        from huggingface_hub import HfApi
+        api = HfApi(token=hf_token)
+        for info in api.list_models(search="gemma-4-E4B", limit=40):
+            mid = getattr(info, "id", "") or ""
+            ml = mid.lower()
+            if not mid or mid == exclude_repo or mid in cands:
+                continue
+            if not any(k in ml for k in ("abliterated", "uncensored")):
+                continue
+            if any(bad in ml for bad in ("gguf", "awq", "gptq", "exl2", "mlx", "onnx")):
+                continue
+            cands.append(mid)
+    except Exception:
+        pass
+    for r in _DEFAULT_PRESETS:
+        if r != exclude_repo and r not in cands:
+            cands.append(r)
+    return cands
+
+model = None
+tokenizer = None
+tried_repos = [SELECTED_MODEL]
+candidates = [SELECTED_MODEL]
+if not CUSTOM_MODEL_PATH.strip():
+    candidates.extend(_discover_uncensored_candidates(SELECTED_MODEL))
+
+last_exc = None
+for repo_id in candidates:
+    print(f"⏳ جاري تحميل: {repo_id} ...")
+    try:
+        model, tokenizer = FastModel.from_pretrained(
+            model_name=repo_id,
+            dtype=None,
+            max_seq_length=MAX_SEQ_LENGTH,
+            load_in_4bit=True,
+            full_finetuning=False,
+            token=hf_token,
+        )
+        SELECTED_MODEL = repo_id
+        _gcfg["SELECTED_MODEL"] = repo_id
+        _GEMMA_CFG_PATH.write_text(json.dumps(_gcfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        if SAVE_TO_DRIVE and Path("/content/drive/MyDrive").exists():
+            try:
+                shutil.copy2(str(_GEMMA_CFG_PATH), str(Path(DRIVE_OUTPUT_DIR) / "gemma4_config.json"))
+            except Exception:
+                pass
+        break
+    except OSError as exc:
+        last_exc = exc
+        if CUSTOM_MODEL_PATH.strip() or not _is_repo_not_found(exc):
+            raise
+        print(f"⚠️ تعذّر العثور على {repo_id} — تجربة النسخة البديلة التالية تلقائياً...")
+        tried_repos.append(repo_id)
+
+if model is None or tokenizer is None:
+    raise RuntimeError(f"فشل تحميل النموذج من جميع المرشحين ({tried_repos}): {last_exc}")
+
+model = FastModel.get_peft_model(
+    model,
+    finetune_vision_layers=False,
+    finetune_language_layers=True,
+    finetune_attention_modules=True,
+    finetune_mlp_modules=True,
+    r=int(LORA_RANK),
+    lora_alpha=int(LORA_RANK),
+    lora_dropout=0,
+    bias="none",
+    random_state=3407,
+)
+
+tokenizer = get_chat_template(
+    tokenizer,
+    chat_template="gemma-4",
+)
+print(f"✅ تم تحميل النموذج ({SELECTED_MODEL}) وتفعيل طبقات LoRA بنجاح!")
+""",
+            title="form",
+        ),
+        md_cell(
+            """## 4️⃣ تجهيز ودمج بيانات الفصحى واللهجة الخليجية (مضمّنة بالكامل)
+يحتوي النوتبوك تلقائياً على **129 محادثة منتقاة** بين الفصحى واللهجة الخليجية الطبيعية (بصياغة نظيفة خالية من الرموز التنسيقية لتناسب النطق الصوتي لاحقاً)، ويمكنه دمجها مع بيانات عربية مفتوحة من Hugging Face."""
+        ),
+        code_cell(cell4_code, title="form"),
+        md_cell(
+            """## 5️⃣ بدء التدريب (مع حفظ LoRA الفوري في Google Drive)
+> **ملاحظة مطمئنة حول قيمة `loss`:** في نماذج **Gemma 4 E4B** متعددة الوسائط قد يبدأ `loss` حول **`10` إلى `15`** ثم ينزل تدريجياً — هذا سلوك طبيعي تماماً وموثق رسمياً في Unsloth بسبب بنية المفردات والطبقات المدمجة (`PLE`).
+> بعد انتهاء التدريب مباشرةً تُحفظ نسخة **`lora_adapter/`** في **Google Drive** فوراً حتى لا يضيع تعبك إذا انقطع الاتصال قبل الخلية 7."""
+        ),
+        code_cell(
+            "# @title تشغيل التدريب (QLoRA) وحفظ LoRA فوراً في Drive\n"
+            + self_heal_gemma_config_py
+            + """
+import inspect
+from pathlib import Path
+import torch
 from trl import SFTConfig, SFTTrainer
 from unsloth.chat_templates import train_on_responses_only
+
+_model = globals().get("model")
+_tok = globals().get("tokenizer")
+_dataset = globals().get("dataset")
+if _model is None or _tok is None or _dataset is None:
+    raise RuntimeError("النموذج أو البيانات غير محملة في الذاكرة — شغّل الخلايا 3 و 4 أولاً ثم أعد تشغيل هذه الخلية.")
 
 batch_size = 1
 grad_accum = 4
@@ -457,29 +682,40 @@ if torch.cuda.is_available():
         grad_accum = 2
     print(f"⚙️ إعدادات الذاكرة التلقائية ({gpu_stats.name} / {round(vram_gb, 1)} GB): batch_size={batch_size}, grad_accum={grad_accum}")
 
-trainer = SFTTrainer(
-    model=model,
-    tokenizer=tokenizer,
-    train_dataset=dataset,
-    eval_dataset=None,
-    args=SFTConfig(
-        dataset_text_field="text",
-        max_length=MAX_SEQ_LENGTH,
-        per_device_train_batch_size=batch_size,
-        gradient_accumulation_steps=grad_accum,
-        warmup_steps=10,
-        num_train_epochs=int(NUM_EPOCHS),
-        learning_rate=float(LEARNING_RATE),
-        logging_steps=5,
-        optim="adamw_8bit",
-        weight_decay=0.01,
-        lr_scheduler_type="cosine",
-        seed=3407,
-        output_dir="/content/gemma4_outputs",
-        report_to="none",
-    ),
-)
+_sft_cfg_params = inspect.signature(SFTConfig.__init__).parameters
+_sft_cfg_kwargs = {
+    "dataset_text_field": "text",
+    "per_device_train_batch_size": batch_size,
+    "gradient_accumulation_steps": grad_accum,
+    "warmup_steps": 10,
+    "num_train_epochs": int(NUM_EPOCHS),
+    "learning_rate": float(LEARNING_RATE),
+    "logging_steps": 5,
+    "optim": "adamw_8bit",
+    "weight_decay": 0.01,
+    "lr_scheduler_type": "cosine",
+    "seed": 3407,
+    "output_dir": "/content/gemma4_outputs",
+    "report_to": "none",
+}
+if "max_length" in _sft_cfg_params:
+    _sft_cfg_kwargs["max_length"] = MAX_SEQ_LENGTH
+elif "max_seq_length" in _sft_cfg_params:
+    _sft_cfg_kwargs["max_seq_length"] = MAX_SEQ_LENGTH
 
+_trainer_params = inspect.signature(SFTTrainer.__init__).parameters
+_trainer_kwargs = {
+    "model": _model,
+    "train_dataset": _dataset,
+    "eval_dataset": None,
+    "args": SFTConfig(**_sft_cfg_kwargs),
+}
+if "processing_class" in _trainer_params and "tokenizer" not in _trainer_params:
+    _trainer_kwargs["processing_class"] = _tok
+else:
+    _trainer_kwargs["tokenizer"] = _tok
+
+trainer = SFTTrainer(**_trainer_kwargs)
 trainer = train_on_responses_only(trainer)
 
 if torch.cuda.is_available():
@@ -490,6 +726,13 @@ if torch.cuda.is_available():
 trainer_stats = trainer.train()
 runtime_min = round(trainer_stats.metrics["train_runtime"] / 60, 2)
 print(f"🎉 اكتمل التدريب بنجاح خلال {runtime_min} دقيقة!")
+
+if SAVE_TO_DRIVE and Path("/content/drive/MyDrive").exists():
+    lora_backup = Path(DRIVE_OUTPUT_DIR) / "lora_adapter"
+    lora_backup.mkdir(parents=True, exist_ok=True)
+    _model.save_pretrained(str(lora_backup))
+    _tok.save_pretrained(str(lora_backup))
+    print(f"☁️ تم الحفظ الاحتياطي الفوري لـ LoRA في Google Drive: {lora_backup}")
 """,
             title="form",
         ),
@@ -498,8 +741,18 @@ print(f"🎉 اكتمل التدريب بنجاح خلال {runtime_min} دقي�
 تأكد من طلاقة النموذج في اللهجتين وخلو الردود من الرموز التنسيقية المزعجة للنطق الصوتي."""
         ),
         code_cell(
-            """# @title تجربة النموذج المدرب الآن
+            "# @title تجربة النموذج المدرب الآن\n"
+            + self_heal_gemma_config_py
+            + """
+import torch
 from transformers import TextStreamer
+
+_model = globals().get("model")
+_tok = globals().get("tokenizer")
+if _model is None or _tok is None:
+    raise RuntimeError("النموذج غير محمّل في الذاكرة — شغّل الخلية رقم 3 (و 5 للتدريب) أولاً.")
+
+_text_tok = getattr(_tok, "tokenizer", _tok)
 
 SYSTEM_TEST = (
     "أنت مساعد ذكي يتحدث العربية الفصحى واللهجة الخليجية بطلاقة وطبيعية. "
@@ -512,7 +765,7 @@ def test_reply(prompt: str, max_new_tokens: int = 160):
         {"role": "system", "content": SYSTEM_TEST},
         {"role": "user", "content": [{"type": "text", "text": prompt}]},
     ]
-    inputs = tokenizer.apply_chat_template(
+    inputs = _tok.apply_chat_template(
         messages,
         add_generation_prompt=True,
         tokenize=True,
@@ -521,13 +774,13 @@ def test_reply(prompt: str, max_new_tokens: int = 160):
     ).to("cuda" if torch.cuda.is_available() else "cpu")
     print(f"\\n🧑 المستخدم: {prompt}")
     print("🤖 جيما: ", end="", flush=True)
-    _ = model.generate(
+    _ = _model.generate(
         **inputs,
         max_new_tokens=max_new_tokens,
         temperature=0.8,
         top_p=0.95,
         top_k=64,
-        streamer=TextStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True),
+        streamer=TextStreamer(_text_tok, skip_prompt=True, skip_special_tokens=True),
         use_cache=True,
     )
 
@@ -537,27 +790,60 @@ test_reply("اشرح لي بإيجاز كيف تتكون السحب وينزل �
             title="form",
         ),
         md_cell(
-            """## 7️⃣ التصدير والحفظ التلقائي في Google Drive
-- يُحفظ دائماً مجلد `lora_adapter/` الخفيف أولاً كنسخة احتياطية سريعة.
-- **معلومة تقنية مهمة تم التعامل معها تلقائياً:** التصدير المباشر عبر Unsloth لـ `Gemma 4` يدعم `Q8_0` و `BF16` و `F16` فقط؛ لذلك عند اختيار **`GGUF Q4_K_M للجوال`** يقوم الكود تلقائياً بالتصدير إلى `Q8_0` أولاً ثم ضغطه بأداة `llama-quantize` إلى **`gemma4-e4b-uncensored-ar-gulf-Q4_K_M.gguf`** ونسخه مباشرة إلى **Google Drive**."""
+            """## 7️⃣ التصدير والحفظ التلقائي في Google Drive (مع استرجاع `LoRA` التلقائي)
+- إذا انقطع الاتصال قبل هذه الخلية، تُعيد تحميل `lora_adapter/` من **Google Drive** تلقائياً وتكمّل التصدير دون إعادة التدريب!
+- **معلومة تقنية مهمة تم التعامل معها تلقائياً:** التصدير المباشر عبر Unsloth لـ `Gemma 4` يدعم `Q8_0` و `BF16` و `F16` فقط وقد يصدر ملف `mmproj` جانبي؛ لذلك يفصل الكود تلقائياً ملف النموذج الأساسي عن `mmproj` ثم يضغطه بأداة `llama-quantize` إلى **`gemma4-e4b-uncensored-ar-gulf-Q4_K_M.gguf`** ويفصل GPU تلقائياً."""
         ),
         code_cell(
-            """# @title حفظ LoRA وتصدير GGUF / SafeTensors إلى Google Drive
+            "# @title حفظ LoRA وتصدير GGUF / SafeTensors إلى Google Drive\n"
+            + self_heal_gemma_config_py
+            + "\n"
+            + ensure_gemma4_packages_py
+            + """
+import gc
 import glob
 import os
 import shutil
 import subprocess
 from pathlib import Path
+import torch
+
+ensure_gemma4_packages()
 
 OUT_DIR = Path(DRIVE_OUTPUT_DIR) if SAVE_TO_DRIVE else Path("/content/gemma4_exported")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
-
-# 1. Always save lightweight LoRA adapter first
 lora_dir = OUT_DIR / "lora_adapter"
+
+_model = globals().get("model")
+_tok = globals().get("tokenizer")
+
+# Self-heal: reload trained LoRA from Drive if Colab recycled the VM after Cell 5
+if (_model is None or _tok is None) and (lora_dir / "adapter_config.json").exists():
+    from unsloth import FastModel
+    from unsloth.chat_templates import get_chat_template
+    print(f"♻️ تم استرجاع النموذج تلقائياً من LoRA المحفوظ في Drive: {lora_dir}")
+    _model, _tok = FastModel.from_pretrained(
+        model_name=str(lora_dir),
+        max_seq_length=MAX_SEQ_LENGTH,
+        load_in_4bit=True,
+    )
+    _tok = get_chat_template(_tok, chat_template="gemma-4")
+elif _model is None or _tok is None:
+    raise RuntimeError("لم يُعثر على النموذج في الذاكرة ولا في مجلد lora_adapter على Drive — شغّل الخلايا 3–5 أولاً.")
+
+# 1. Save lightweight LoRA adapter first (idempotent)
 lora_dir.mkdir(parents=True, exist_ok=True)
-model.save_pretrained(str(lora_dir))
-tokenizer.save_pretrained(str(lora_dir))
+_model.save_pretrained(str(lora_dir))
+_tok.save_pretrained(str(lora_dir))
 print(f"✅ تم حفظ LoRA Adapter في: {lora_dir}")
+
+# Free training artifacts from RAM before 16-bit merge / GGUF export
+for _var in ("trainer", "dataset", "combined", "external_records"):
+    if _var in globals():
+        del globals()[_var]
+gc.collect()
+if torch.cuda.is_available():
+    torch.cuda.empty_cache()
 
 def find_llama_quantize():
     candidates = [
@@ -570,10 +856,11 @@ def find_llama_quantize():
     for c in candidates:
         if c and Path(c).exists() and os.access(c, os.X_OK):
             return c
-    matches = glob.glob("/content/**/llama-quantize", recursive=True)
-    for m in matches:
-        if os.path.isfile(m) and os.access(m, os.X_OK):
-            return m
+    for search_root in ("/content", str(Path.home() / ".cache")):
+        matches = glob.glob(f"{search_root}/**/llama-quantize", recursive=True)
+        for m in matches:
+            if os.path.isfile(m) and os.access(m, os.X_OK):
+                return m
     return None
 
 def ensure_llama_quantize():
@@ -601,31 +888,56 @@ def ensure_llama_quantize():
         raise FileNotFoundError("تعذر العثور على llama-quantize بعد البناء.")
     return qbin
 
-def find_exported_q8(base_name: str):
-    patterns = [
-        f"{base_name}/**/*Q8_0*.gguf",
-        f"{base_name}_gguf/**/*Q8_0*.gguf",
-        f"{base_name}/**/*.gguf",
+def collect_exported_ggufs(gguf_res, base_name: str):
+    raw_paths = []
+    if isinstance(gguf_res, dict):
+        for item in gguf_res.get("gguf_files", []) or []:
+            if item:
+                raw_paths.append(Path(item))
+    for pat in (
         f"{base_name}_gguf/**/*.gguf",
-    ]
-    for pat in patterns:
-        found = sorted(glob.glob(pat, recursive=True))
-        if found:
-            return Path(found[0])
-    return None
+        f"{base_name}/**/*.gguf",
+    ):
+        for m in glob.glob(pat, recursive=True):
+            raw_paths.append(Path(m))
+    if not raw_paths:
+        for m in glob.glob("/content/*.gguf"):
+            raw_paths.append(Path(m))
+    seen = set()
+    unique = []
+    for p in raw_paths:
+        if p.exists() and p.is_file():
+            rp = str(p.resolve())
+            if rp not in seen:
+                seen.add(rp)
+                unique.append(p)
+    mmproj_files = [p for p in unique if "mmproj" in p.name.lower()]
+    llm_files = [p for p in unique if "mmproj" not in p.name.lower() and "q4_k_m" not in p.name.lower()]
+    q8_preferred = [p for p in llm_files if "q8_0" in p.name.lower()]
+    chosen_pool = q8_preferred or llm_files
+    chosen_pool.sort(key=lambda p: p.stat().st_size, reverse=True)
+    return (chosen_pool[0] if chosen_pool else None), mmproj_files
 
 if "Q4_K_M" in EXPORT_FORMAT or "Q8_0" in EXPORT_FORMAT:
     export_base = "/content/gemma4_ar_gguf"
     print("⏳ جاري تصدير النسخة المدمجة بصيغة GGUF (Q8_0) ...")
-    model.save_pretrained_gguf(
+    gguf_res = _model.save_pretrained_gguf(
         export_base,
-        tokenizer,
+        _tok,
         quantization_method="Q8_0",
     )
-    q8_path = find_exported_q8(export_base)
+    q8_path, mmproj_files = collect_exported_ggufs(gguf_res, export_base)
     if not q8_path:
-        raise FileNotFoundError("لم يُعثر على ملف Q8_0 GGUF الناتج.")
+        raise FileNotFoundError("لم يُعثر على ملف Q8_0 GGUF الأساسي الناتج (بعد استبعاد mmproj).")
     print(f"📦 ملف Q8_0 الناتج: {q8_path} ({round(q8_path.stat().st_size / 1024**3, 2)} GB)")
+
+    for mm_path in mmproj_files:
+        dest_mm = OUT_DIR / mm_path.name
+        try:
+            shutil.copy2(str(mm_path), str(dest_mm))
+            print(f"📎 تم نسخ ملف الوسائط المرافق (mmproj): {dest_mm.name} ({round(dest_mm.stat().st_size / 1024**2, 1)} MB)")
+        except Exception as _mm_exc:
+            print(f"⚠️ تعذّر نسخ {mm_path.name}: {_mm_exc}")
 
     if "Q4_K_M" in EXPORT_FORMAT:
         qbin = ensure_llama_quantize()
@@ -650,7 +962,7 @@ elif "Merged 16-bit SafeTensors" in EXPORT_FORMAT:
     merged_dir = OUT_DIR / "merged_16bit"
     merged_dir.mkdir(parents=True, exist_ok=True)
     print("⏳ جاري دمج وحفظ نسخة 16-bit SafeTensors ...")
-    model.save_pretrained_merged(str(merged_dir), tokenizer)
+    _model.save_pretrained_merged(str(merged_dir), _tok)
     print(f"🎉 تم حفظ النسخة المدمجة 16-bit في: {merged_dir}")
 
 else:
@@ -680,17 +992,41 @@ def build_voice_notebook(prompt_lines: list[str]) -> dict[str, Any]:
         f"    {repr(line)}," for line in prompt_lines
     ) + "\n]"
 
-    # Shared compact self-healing config + audio loader snippet for Cells 3, 4, 5
+    # Shared compact self-healing config + Drive mirror loader for Cells 2-6.
     # Kept free of outer f-string braces so it can be inserted verbatim into plain strings.
     self_heal_config_py = """import json as _json
 import os as _os
+import shutil as _shutil
 from pathlib import Path as _Path
 
 _CFG_PATH = _Path("/content/voice_config.json")
+_DEFAULT_VOICE_DRIVE_DIR = "/content/drive/MyDrive/Gemma4_Arabic_Voice"
 _cfg = {}
 if _CFG_PATH.exists():
     try:
         _cfg = _json.loads(_CFG_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        _cfg = {}
+
+_want_drive = bool(
+    globals().get("SAVE_TO_DRIVE", _cfg.get("SAVE_TO_DRIVE", True))
+    or globals().get("AUDIO_SOURCE", _cfg.get("AUDIO_SOURCE", "")) == "مسار ملف صوتي في Google Drive"
+)
+_drive_out_guess = str(globals().get("DRIVE_OUTPUT_DIR", _cfg.get("DRIVE_OUTPUT_DIR", _DEFAULT_VOICE_DRIVE_DIR)))
+
+if _want_drive and not _Path("/content/drive/MyDrive").exists():
+    try:
+        from google.colab import drive as _drive
+        _drive.mount("/content/drive")
+    except Exception as _mnt_exc:
+        print(f"⚠️ تعذّر ربط Google Drive تلقائياً: {_mnt_exc}")
+
+_drive_cfg_path = _Path(_drive_out_guess) / "voice_config.json"
+if not _cfg and _want_drive and _drive_cfg_path.exists():
+    try:
+        _cfg = _json.loads(_drive_cfg_path.read_text(encoding="utf-8"))
+        _CFG_PATH.write_text(_json.dumps(_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"♻️ تم استرجاع إعدادات الصوت تلقائياً من Google Drive: {_drive_cfg_path}")
     except Exception:
         _cfg = {}
 
@@ -703,19 +1039,132 @@ if "DRIVE_AUDIO_PATH" not in globals():
 if "TRAINING_TARGET" not in globals():
     TRAINING_TARGET = _cfg.get("TRAINING_TARGET", "الاثنان معاً: بصمة XTTS الفورية + موديل Piper ONNX أوفلاين للجوال (موصى به)")
 if "PIPER_EPOCHS" not in globals():
-    PIPER_EPOCHS = int(_cfg.get("PIPER_EPOCHS", 25))
+    PIPER_EPOCHS = int(_cfg.get("PIPER_EPOCHS", 150))
 if "SYNTHETIC_CLIPS_COUNT" not in globals():
     SYNTHETIC_CLIPS_COUNT = int(_cfg.get("SYNTHETIC_CLIPS_COUNT", 250))
+if "FORCE_REBUILD_DATASET" not in globals():
+    FORCE_REBUILD_DATASET = bool(_cfg.get("FORCE_REBUILD_DATASET", False))
 if "SAVE_TO_DRIVE" not in globals():
     SAVE_TO_DRIVE = bool(_cfg.get("SAVE_TO_DRIVE", True))
 if "DRIVE_OUTPUT_DIR" not in globals():
-    DRIVE_OUTPUT_DIR = _cfg.get("DRIVE_OUTPUT_DIR", "/content/drive/MyDrive/Gemma4_Arabic_Voice")
+    DRIVE_OUTPUT_DIR = _cfg.get("DRIVE_OUTPUT_DIR", _DEFAULT_VOICE_DRIVE_DIR)
 if "AUTO_DISCONNECT_GPU" not in globals():
     AUTO_DISCONNECT_GPU = bool(_cfg.get("AUTO_DISCONNECT_GPU", True))
 
 VOICE_NAME = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in str(VOICE_NAME).strip()) or "gemma_arabic_voice"
 NEED_PIPER = "Piper ONNX" in TRAINING_TARGET
 NEED_XTTS_EXPORT = "XTTS" in TRAINING_TARGET
+
+if SAVE_TO_DRIVE and _Path("/content/drive/MyDrive").exists():
+    _os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
+    if _CFG_PATH.exists():
+        try:
+            _shutil.copy2(str(_CFG_PATH), str(_Path(DRIVE_OUTPUT_DIR) / "voice_config.json"))
+        except Exception:
+            pass
+"""
+
+    ensure_voice_runtime_py = """def ensure_voice_runtime(need_xtts=False, need_whisper=False, need_piper=False):
+    import glob as _glob
+    import importlib as _importlib
+    import importlib.metadata as _md
+    import importlib.util as _util
+    import os as _os
+    import shutil as _shutil
+    import subprocess as _subprocess
+    import sys as _sys
+    from pathlib import Path as _P
+
+    _os.environ["COQUI_TOS_AGREED"] = "1"
+
+    if SAVE_TO_DRIVE and not _P("/content/drive/MyDrive").exists():
+        from google.colab import drive as _drive
+        _drive.mount("/content/drive")
+        _os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
+    if SAVE_TO_DRIVE and _P("/content/drive/MyDrive").exists():
+        _os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
+        _d_cfg = _P(DRIVE_OUTPUT_DIR) / "voice_config.json"
+        if not _CFG_PATH.exists() and _d_cfg.exists():
+            try:
+                _shutil.copy2(str(_d_cfg), str(_CFG_PATH))
+            except Exception:
+                pass
+
+    req_bins = ("espeak-ng", "ffmpeg", "cmake", "ninja") if need_piper else ("espeak-ng", "ffmpeg")
+    missing_bins = [b for b in req_bins if _shutil.which(b) is None]
+    if missing_bins:
+        print(f"📦 تثبيت حزم النظام الناقصة ({', '.join(missing_bins)}) ...")
+        _subprocess.check_call(["apt-get", "update", "-qq"])
+        _subprocess.check_call([
+            "apt-get", "install", "-y", "-qq",
+            "espeak-ng", "ffmpeg", "build-essential", "cmake", "ninja-build", "python3-dev"
+        ])
+    else:
+        print("⚡ حزم النظام مثبّتة مسبقاً — تم التخطي.")
+
+    def _pip(args):
+        _subprocess.check_call([_sys.executable, "-m", "pip", "install", "-q"] + args)
+
+    pkg_specs = [
+        ("soundfile", "soundfile"),
+        ("librosa", "librosa"),
+        ("huggingface_hub", "huggingface_hub"),
+        ("onnxruntime", "onnxruntime"),
+    ]
+    if need_xtts:
+        pkg_specs.append(("TTS", "coqui-tts"))
+    if need_whisper:
+        pkg_specs.append(("faster_whisper", "faster-whisper"))
+
+    _missing_pkgs = [pkg for mod, pkg in pkg_specs if _util.find_spec(mod) is None]
+    if _missing_pkgs:
+        print(f"📦 تثبيت المكتبات الناقصة: {_missing_pkgs} ...")
+        _pip(_missing_pkgs)
+        _importlib.invalidate_caches()
+    else:
+        print("⚡ مكتبات الصوت المطلوبة مثبّتة مسبقاً — تم التخطي.")
+
+    if need_xtts and _util.find_spec("torchcodec") is None:
+        try:
+            _tv = tuple(int(x) for x in _md.version("torch").split("+")[0].split(".")[:2])
+        except Exception:
+            _tv = (0, 0)
+        if _tv >= (2, 9):
+            _torchcodec = {
+                (2, 11): "torchcodec>=0.11.0",
+                (2, 10): "torchcodec==0.10.*",
+                (2, 9): "torchcodec==0.9.*",
+            }.get(_tv, "torchcodec>=0.12.0" if _tv >= (2, 12) else "torchcodec")
+            try:
+                _pip([_torchcodec])
+                _importlib.invalidate_caches()
+            except Exception as _tc_exc:
+                print(f"⚠️ تعذّر تثبيت {_torchcodec} (غير إلزامي، سيتم استخدام soundfile): {_tc_exc}")
+
+    if need_piper:
+        piper_dir = _P("/content/piper1-gpl")
+        if not piper_dir.exists():
+            print("📥 استنساخ مستودع OHF-Voice/piper1-gpl ...")
+            _subprocess.check_call([
+                "git", "clone", "--depth=1",
+                "https://github.com/OHF-Voice/piper1-gpl.git", str(piper_dir)
+            ])
+        _mono_so = _glob.glob(str(piper_dir / "src/piper_tts/train/vits/monotonic_align/monotonic_align/core*.so"))
+        _espeak_so = _glob.glob(str(piper_dir / "src/piper_tts/espeakbridge*.so"))
+        _phontab_ok = (piper_dir / "src/piper_tts/espeak-ng-data/phontab").exists()
+        _deps_ok = all(_util.find_spec(m) is not None for m in ("lightning", "jsonargparse", "pysilero_vad", "onnx", "pathvalidate"))
+        if _mono_so and _espeak_so and _phontab_ok and _deps_ok:
+            print("⚡ piper1-gpl مبني وجاهز مسبقاً — تم تخطي إعادة البناء.")
+        else:
+            print("🔧 تثبيت piper1-gpl[train] وبناء monotonic_align و espeakbridge ...")
+            _pip(["-e", f"{piper_dir}[train]"])
+            _importlib.invalidate_caches()
+            _subprocess.check_call(["bash", "build_monotonic_align.sh"], cwd=str(piper_dir))
+            _subprocess.check_call([_sys.executable, "setup.py", "build_ext", "--inplace"], cwd=str(piper_dir))
+            _importlib.invalidate_caches()
+        piper_src = str(piper_dir / "src")
+        if piper_src not in _sys.path:
+            _sys.path.insert(0, piper_src)
 """
 
     ensure_clean_helper_py = """def ensure_clean_voice_wav():
@@ -793,20 +1242,268 @@ NEED_XTTS_EXPORT = "XTTS" in TRAINING_TARGET
     return clean_path, dur_sec
 """
 
+    dataset_builder_helper_py = """def build_or_restore_piper_dataset(force_rebuild=False):
+    import hashlib as _hashlib
+    import os as _os
+    import re as _re
+    import shutil as _shutil
+    import subprocess as _subprocess
+    import sys as _sys
+    import tarfile as _tarfile
+    from pathlib import Path as _P
+    import librosa as _librosa
+    import numpy as _np
+    import soundfile as _sf
+    import torch as _torch
+
+    _os.environ["COQUI_TOS_AGREED"] = "1"
+    clean_wav_path, clean_duration_sec = ensure_clean_voice_wav()
+    print(f"🎧 مدة الصوت الصافية الجاهزة لبناء البيانات: {round(clean_duration_sec, 1)} ثانية")
+
+    voice_sha = _hashlib.sha256(clean_wav_path.read_bytes()).hexdigest()[:16]
+    mode_tag = f"{voice_sha}_{int(SYNTHETIC_CLIPS_COUNT) if clean_duration_sec < 600.0 else 'whisper'}"
+
+    DATASET_DIR = _P("/content/piper_dataset")
+    WAVS_DIR = DATASET_DIR / "wavs"
+    META_CSV = DATASET_DIR / "metadata.csv"
+    TAG_FILE = DATASET_DIR / "voice_tag.txt"
+    DRIVE_TAR = _P(DRIVE_OUTPUT_DIR) / "piper_dataset_backup.tar"
+
+    def _dataset_is_valid():
+        if not (META_CSV.exists() and WAVS_DIR.exists() and TAG_FILE.exists()):
+            return False
+        try:
+            tag_val = TAG_FILE.read_text(encoding="utf-8").strip()
+            if not tag_val.startswith(voice_sha):
+                return False
+            valid_rows = 0
+            for raw_ln in META_CSV.read_text(encoding="utf-8").splitlines():
+                if not raw_ln.strip() or "|" not in raw_ln:
+                    continue
+                wav_name = raw_ln.split("|", 1)[0].strip()
+                wp = WAVS_DIR / wav_name
+                if wp.exists() and wp.stat().st_size > 100:
+                    valid_rows += 1
+            return valid_rows >= 20
+        except Exception:
+            return False
+
+    def _safe_extract_tar(tar_path, dest_parent):
+        with _tarfile.open(str(tar_path), "r:*") as tf:
+            base_resolved = dest_parent.resolve()
+            members = []
+            for m in tf.getmembers():
+                target = (dest_parent / m.name).resolve()
+                if base_resolved == target or base_resolved in target.parents:
+                    members.append(m)
+            tf.extractall(path=str(dest_parent), members=members)
+
+    # 1. Reuse valid dataset already on local disk
+    if not force_rebuild and _dataset_is_valid():
+        n_ok = sum(1 for ln in META_CSV.read_text(encoding="utf-8").splitlines() if ln.strip())
+        print(f"⚡ مقاطع التدريب جاهزة محلياً ({n_ok} مقطعاً) — تم تخطي إعادة التوليد.")
+        return META_CSV, WAVS_DIR
+
+    # 2. Restore dataset backup tar from Google Drive (survives Colab VM recycle!)
+    if not force_rebuild and SAVE_TO_DRIVE and DRIVE_TAR.exists() and DRIVE_TAR.stat().st_size > 1024:
+        print(f"♻️ استرجاع مقاطع التدريب الجاهزة من Google Drive: {DRIVE_TAR} ...")
+        try:
+            if DATASET_DIR.exists():
+                _shutil.rmtree(DATASET_DIR)
+            _safe_extract_tar(DRIVE_TAR, _P("/content"))
+            if _dataset_is_valid():
+                n_ok = sum(1 for ln in META_CSV.read_text(encoding="utf-8").splitlines() if ln.strip())
+                print(f"♻️ تم استرجاع مقاطع التدريب الجاهزة من Google Drive بنجاح! ({n_ok} مقطعاً)")
+                return META_CSV, WAVS_DIR
+            print("⚠️ الأرشيف المسترجع لا يطابق الصوت الحالي أو ناقص — سيتم البناء من جديد.")
+        except Exception as _tar_exc:
+            print(f"⚠️ تعذّر استرجاع أرشيف المقاطع من Drive ({_tar_exc}) — سيتم البناء من جديد.")
+
+    # 3. Build dataset fresh (self-healing required packages first!)
+    need_xtts_now = clean_duration_sec < 600.0
+    need_whisper_now = not need_xtts_now
+    ensure_voice_runtime(need_xtts=need_xtts_now, need_whisper=need_whisper_now, need_piper=False)
+
+    if WAVS_DIR.exists():
+        _shutil.rmtree(WAVS_DIR)
+    WAVS_DIR.mkdir(parents=True, exist_ok=True)
+    rows = []
+
+    if need_xtts_now:
+        _xtts = globals().get("xtts_model")
+        if _xtts is None:
+            from TTS.api import TTS as _TTS
+            _device = "cuda" if _torch.cuda.is_available() else "cpu"
+            print("♻️ تحميل محرك XTTS-v2 تلقائياً ...")
+            _tts_api = _TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(_device)
+            _xtts = _tts_api.synthesizer.tts_model
+            globals()["xtts_model"] = _xtts
+
+        _gpt_lat = globals().get("gpt_cond_latent")
+        _spk_emb = globals().get("speaker_embedding")
+        _lat_local = _P("/content/gemma_voice_xtts_latents.pth")
+        _lat_drive = _P(DRIVE_OUTPUT_DIR) / "gemma_voice_xtts_latents.pth"
+
+        if _gpt_lat is None or _spk_emb is None:
+            found_latents = next((p for p in (_lat_local, _lat_drive) if p.exists()), None)
+            if found_latents is not None:
+                print(f"♻️ استرجاع البصمة الصوتية من: {found_latents}")
+                data_lat = _torch.load(str(found_latents), map_location="cpu", weights_only=False)
+                _gpt_lat = data_lat["gpt_cond_latent"]
+                _spk_emb = data_lat["speaker_embedding"]
+                if SAVE_TO_DRIVE and _P("/content/drive/MyDrive").exists() and not _lat_drive.exists():
+                    try:
+                        _shutil.copy2(str(found_latents), str(_lat_drive))
+                    except Exception:
+                        pass
+            else:
+                print("🧬 حساب البصمة الصوتية تلقائياً من الملف المنظف ...")
+                ref_cond_wav = _P("/content/ref_cond_clip.wav")
+                if clean_duration_sec > 60.0:
+                    _subprocess.check_call([
+                        "ffmpeg", "-y", "-i", str(clean_wav_path),
+                        "-t", "60", "-ac", "1", "-ar", "22050", str(ref_cond_wav)
+                    ])
+                else:
+                    _shutil.copy2(str(clean_wav_path), str(ref_cond_wav))
+                _gpt_lat, _spk_emb = _xtts.get_conditioning_latents(
+                    audio_path=[str(ref_cond_wav)]
+                )
+                _torch.save(
+                    {
+                        "voice_name": VOICE_NAME,
+                        "gpt_cond_latent": _gpt_lat.detach().cpu(),
+                        "speaker_embedding": _spk_emb.detach().cpu(),
+                    },
+                    str(_lat_local),
+                )
+                if SAVE_TO_DRIVE and _P("/content/drive/MyDrive").exists():
+                    try:
+                        _shutil.copy2(str(_lat_local), str(_lat_drive))
+                    except Exception:
+                        pass
+            globals()["gpt_cond_latent"] = _gpt_lat
+            globals()["speaker_embedding"] = _spk_emb
+
+        _dev = next(_xtts.parameters()).device
+        _gpt_lat = _gpt_lat.to(_dev)
+        _spk_emb = _spk_emb.to(_dev)
+
+        target_n = min(int(SYNTHETIC_CLIPS_COUNT), len(EMBEDDED_ARABIC_PROMPTS))
+        print(f"🎙️ التسجيل أقل من 10 دقائق -> جاري توليد {target_n} مقطعاً مشكّلاً بصوتك عبر XTTS-v2 ...")
+        for i, txt in enumerate(EMBEDDED_ARABIC_PROMPTS[:target_n], start=1):
+            try:
+                out = _xtts.inference(
+                    text=txt,
+                    language="ar",
+                    gpt_cond_latent=_gpt_lat,
+                    speaker_embedding=_spk_emb,
+                    temperature=0.6,
+                )
+                wav_24k = _np.asarray(out["wav"], dtype=_np.float32)
+                wav_22k = _librosa.resample(wav_24k, orig_sr=24000, target_sr=22050)
+                if len(wav_22k) < int(0.6 * 22050) or len(wav_22k) > int(18.0 * 22050):
+                    continue
+                clip_name = f"utt_{i:04d}.wav"
+                _sf.write(str(WAVS_DIR / clip_name), wav_22k, 22050, subtype="PCM_16")
+                rows.append((clip_name, txt))
+                if i % 25 == 0 or i == target_n:
+                    print(f"   ✓ تم توليد {i}/{target_n}")
+            except Exception as exc:
+                print(f"   ⚠️ تخطي الجملة {i}: {exc}")
+    else:
+        print("✂️ التسجيل طويل (>= 10 دقائق) -> جاري التقطيع عند السكتات والتفريغ بـ faster-whisper ...")
+        from faster_whisper import WhisperModel as _WhisperModel
+        audio_full, sr = _librosa.load(str(clean_wav_path), sr=22050, mono=True)
+        intervals = _librosa.effects.split(audio_full, top_db=28, frame_length=1024, hop_length=256)
+        segments = []
+        buf_start, buf_end = None, None
+        min_len, max_len = int(2.0 * sr), int(12.0 * sr)
+        for s, e in intervals:
+            if buf_start is None:
+                buf_start, buf_end = s, e
+                continue
+            if (e - buf_start) <= max_len:
+                buf_end = e
+            else:
+                if (buf_end - buf_start) >= min_len:
+                    segments.append((buf_start, buf_end))
+                buf_start, buf_end = s, e
+        if buf_start is not None and (buf_end - buf_start) >= min_len:
+            segments.append((buf_start, buf_end))
+
+        _diac = None
+        _piper_src = "/content/piper1-gpl/src"
+        if _P(_piper_src).exists():
+            try:
+                if _piper_src not in _sys.path:
+                    _sys.path.insert(0, _piper_src)
+                from piper_tts.tashkeel import TashkeelDiacritizer as _TashkeelDiacritizer
+                _diac = _TashkeelDiacritizer()
+                print("✨ تم تفعيل التشكيل التلقائي (Tashkeel) لنصوص Whisper.")
+            except Exception as _d_exc:
+                print(f"ℹ️ سيتم استخدام تفريغ Whisper كما هو (بدون تشكيل تلقائي): {_d_exc}")
+
+        whisper = _WhisperModel(
+            "large-v3-turbo",
+            device="cuda" if _torch.cuda.is_available() else "cpu",
+            compute_type="float16" if _torch.cuda.is_available() else "int8",
+        )
+        print(f"   تم العثور على {len(segments)} مقطعاً، جاري تفريغها بالعربية ...")
+        for i, (s, e) in enumerate(segments, start=1):
+            clip = audio_full[s:e]
+            clip_name = f"utt_{i:04d}.wav"
+            clip_path = WAVS_DIR / clip_name
+            _sf.write(str(clip_path), clip, 22050, subtype="PCM_16")
+            segs, _ = whisper.transcribe(str(clip_path), language="ar", beam_size=5)
+            text = " ".join(seg.text.strip() for seg in segs).strip()
+            if _diac is not None and len(text) >= 4 and len(_re.findall(r"[\\u064B-\\u0652]", text)) < 2:
+                try:
+                    text = _diac(text)
+                except Exception:
+                    pass
+            if len(text) >= 4:
+                rows.append((clip_name, text))
+            else:
+                clip_path.unlink(missing_ok=True)
+            if i % 25 == 0 or i == len(segments):
+                print(f"   ✓ فُرّغ {i}/{len(segments)}")
+
+    with META_CSV.open("w", encoding="utf-8", newline="") as fh:
+        for fname, txt in rows:
+            clean_txt = txt.replace("|", " ").replace("\\n", " ").strip()
+            fh.write(f"{fname}|{clean_txt}\\n")
+    TAG_FILE.write_text(mode_tag, encoding="utf-8")
+
+    print(f"✅ اكتمل بناء مجموعة التدريب: {len(rows)} مقطعاً في {META_CSV}")
+    if len(rows) < 20:
+        raise RuntimeError("عدد المقاطع الصالحة قليل جداً (< 20). تأكد من وضوح الصوت ثم أعد المحاولة.")
+
+    if SAVE_TO_DRIVE and _P("/content/drive/MyDrive").exists():
+        local_tar = _P("/content/piper_dataset_backup.tar")
+        print("☁️ جاري حفظ نسخة احتياطية من المقاطع الصوتية في Google Drive (لحمايتها عند إعادة الاتصال) ...")
+        with _tarfile.open(str(local_tar), "w") as tf:
+            tf.add(str(DATASET_DIR), arcname="piper_dataset")
+        _shutil.copy2(str(local_tar), str(DRIVE_TAR))
+        print(f"☁️ تم حفظ أرشيف المقاطع بنجاح: {DRIVE_TAR} ({round(DRIVE_TAR.stat().st_size / 1024**2, 1)} MB)")
+
+    return META_CSV, WAVS_DIR
+"""
+
     cells = [
         md_cell(
             """# تدريب الصوت العربي المخصص (XTTS-v2 + Piper ONNX أوفلاين للجوال)
 
 هذا النوتبوك مخصص **لتدريب الصوت فقط** مباشرة من متصفح الجوال على **Google Colab**.
-تم ترتيب الخطوات ليناسب الجوال: **ترفع ملف الصوت في البداية فوراً (الخلية 2)** قبل التثبيتات الثقيلة، مع **حفظ احتياطي واسترجاع تلقائي** في كل خلية حتى لو أُعيد اتصال الصفحة!
+تم تصميمه بـ **استرجاع وحماية تلقائية كاملة في Google Drive**: حتى لو نامت شاشة الجوال واستبدل Colab السيرفر بالكامل، ستستعيد كل خلية **الإعدادات والمكتبات والصوت المنظف والبصمة وأرشيف الـ 250 مقطعاً** تلقائياً وتكمل التدريب من مكان ما وصلت!
 
 ### ماذا ينتج لك؟
 1. **بصمة صوت فورية (`gemma_voice_xtts_latents.pth`)** لاستنساخ صوتك بالعربية الفصحى واللهجة الخليجية.
 2. **موديل صوت خفيف أوفلاين (`ar_SA-<اسم_الصوت>-medium.onnx` + `.onnx.json`)** عبر **Piper1-GPL** جاهز للعمل على الجوال بدون إنترنت.
 
 ### التعامل الذكي مع مدة المقطع الصوتي:
-- إذا كان تسجيلك **أقل من 10 دقائق** (مثلاً 15–60 ثانية): يستخرج بصمة الصوت بـ `XTTS-v2` ويولّد بها مئات الجمل العربية والخليجية المشكّلة تلقائياً ثم يدرّب موديل `Piper ONNX`.
-- إذا كان تسجيلك **10 دقائق فأكثر**: يقطّعه تلقائياً عند السكتات ويفرّغه عبر `faster-whisper` بالعربية ثم يدرّب موديل `Piper ONNX` مباشرة من صوتك الحقيقي."""
+- إذا كان تسجيلك **أقل من 10 دقائق** (مثلاً 15–60 ثانية): يستخرج بصمة الصوت بـ `XTTS-v2` ويولّد بها مئات الجمل العربية والخليجية المشكّلة تلقائياً (ويحفظها كأرشيف في Drive) ثم يدرّب موديل `Piper ONNX`.
+- إذا كان تسجيلك **10 دقائق فأكثر**: يقطّعه تلقائياً عند السكتات ويفرّغه عبر `faster-whisper` بالعربية (مع تشكيل تلقائي إن توفر) ثم يدرّب موديل `Piper ONNX` مباشرة من صوتك الحقيقي."""
         ),
         code_cell(
             """# @title 1️⃣ إعدادات تدريب الصوت (عدّل ما يناسبك ثم شغّل الكل)
@@ -817,8 +1514,9 @@ VOICE_NAME = "gemma_arabic_voice" # @param {type:"string"}
 AUDIO_SOURCE = "رفع ملف الصوت من الجوال الآن" # @param ["رفع ملف الصوت من الجوال الآن", "مسار ملف صوتي في Google Drive"]
 DRIVE_AUDIO_PATH = "/content/drive/MyDrive/voice_sample.mp3" # @param {type:"string"}
 TRAINING_TARGET = "الاثنان معاً: بصمة XTTS الفورية + موديل Piper ONNX أوفلاين للجوال (موصى به)" # @param ["الاثنان معاً: بصمة XTTS الفورية + موديل Piper ONNX أوفلاين للجوال (موصى به)", "موديل Piper ONNX أوفلاين للجوال فقط", "بصمة XTTS-v2 الصوتية فقط"]
-PIPER_EPOCHS = 25 # @param {type:"slider", min:10, max:50, step:5}
+PIPER_EPOCHS = 150 # @param {type:"slider", min:50, max:400, step:25}
 SYNTHETIC_CLIPS_COUNT = 250 # @param {type:"slider", min:150, max:350, step:25}
+FORCE_REBUILD_DATASET = False # @param {type:"boolean"}
 SAVE_TO_DRIVE = True # @param {type:"boolean"}
 DRIVE_OUTPUT_DIR = "/content/drive/MyDrive/Gemma4_Arabic_Voice" # @param {type:"string"}
 AUTO_DISCONNECT_GPU = True # @param {type:"boolean"}
@@ -827,27 +1525,33 @@ VOICE_NAME = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in VOICE_NA
 NEED_PIPER = "Piper ONNX" in TRAINING_TARGET
 NEED_XTTS_EXPORT = "XTTS" in TRAINING_TARGET
 
+_cfg_payload = {
+    "VOICE_NAME": VOICE_NAME,
+    "AUDIO_SOURCE": AUDIO_SOURCE,
+    "DRIVE_AUDIO_PATH": DRIVE_AUDIO_PATH,
+    "TRAINING_TARGET": TRAINING_TARGET,
+    "PIPER_EPOCHS": int(PIPER_EPOCHS),
+    "SYNTHETIC_CLIPS_COUNT": int(SYNTHETIC_CLIPS_COUNT),
+    "FORCE_REBUILD_DATASET": bool(FORCE_REBUILD_DATASET),
+    "SAVE_TO_DRIVE": bool(SAVE_TO_DRIVE),
+    "DRIVE_OUTPUT_DIR": DRIVE_OUTPUT_DIR,
+    "AUTO_DISCONNECT_GPU": bool(AUTO_DISCONNECT_GPU),
+}
 Path("/content/voice_config.json").write_text(
-    json.dumps(
-        {
-            "VOICE_NAME": VOICE_NAME,
-            "AUDIO_SOURCE": AUDIO_SOURCE,
-            "DRIVE_AUDIO_PATH": DRIVE_AUDIO_PATH,
-            "TRAINING_TARGET": TRAINING_TARGET,
-            "PIPER_EPOCHS": int(PIPER_EPOCHS),
-            "SYNTHETIC_CLIPS_COUNT": int(SYNTHETIC_CLIPS_COUNT),
-            "SAVE_TO_DRIVE": bool(SAVE_TO_DRIVE),
-            "DRIVE_OUTPUT_DIR": DRIVE_OUTPUT_DIR,
-            "AUTO_DISCONNECT_GPU": bool(AUTO_DISCONNECT_GPU),
-        },
-        ensure_ascii=False,
-        indent=2,
-    ),
+    json.dumps(_cfg_payload, ensure_ascii=False, indent=2),
     encoding="utf-8",
 )
+if SAVE_TO_DRIVE and Path("/content/drive/MyDrive").exists():
+    out_p = Path(DRIVE_OUTPUT_DIR)
+    out_p.mkdir(parents=True, exist_ok=True)
+    (out_p / "voice_config.json").write_text(
+        json.dumps(_cfg_payload, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
 
 print(f"🎙️ اسم الصوت: {VOICE_NAME}")
 print(f"🎯 الهدف: {TRAINING_TARGET}")
+print(f"🔁 عدد جولات تدريب Piper: {PIPER_EPOCHS}")
 print(f"💾 حفظ في Google Drive: {SAVE_TO_DRIVE} -> {DRIVE_OUTPUT_DIR}")
 print(f"🔌 فصل GPU تلقائياً بعد الحفظ: {AUTO_DISCONNECT_GPU}")
 """,
@@ -855,11 +1559,10 @@ print(f"🔌 فصل GPU تلقائياً بعد الحفظ: {AUTO_DISCONNECT_GPU
         ),
         md_cell(
             """## 2️⃣ ربط Google Drive ورفع ملف الصوت فوراً (قبل تثبيت المكتبات)
-تعمل هذه الخلية **فوراً في البداية** حتى ترفع ملف الصوت من جوالك وأنت أمام الشاشة قبل أن تبدأ التثبيتات الطويلة، وتحفظ منه نسخة احتياطية في **Google Drive** حتى لا تضطر لإعادة الرفع إذا انقطع الاتصال."""
+تعمل هذه الخلية **فوراً في البداية** حتى ترفع ملف الصوت من جوالك وأنت أمام الشاشة قبل التثبيتات الطويلة، وتحفظ منه ومن الإعدادات نسخة احتياطية في **Google Drive** حتى لا تضطر لإعادة الرفع أبداً."""
         ),
         code_cell(
-            """# @title ربط Google Drive ورفع ملف الصوت الآن
-"""
+            "# @title ربط Google Drive ورفع ملف الصوت الآن\n"
             + self_heal_config_py
             + """import glob
 import os
@@ -867,19 +1570,22 @@ import shutil
 from pathlib import Path
 
 if SAVE_TO_DRIVE or AUDIO_SOURCE == "مسار ملف صوتي في Google Drive":
-    from google.colab import drive
-    drive.mount("/content/drive")
+    if not Path("/content/drive/MyDrive").exists():
+        from google.colab import drive
+        drive.mount("/content/drive")
     if SAVE_TO_DRIVE:
         os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
+        if Path("/content/voice_config.json").exists():
+            shutil.copy2("/content/voice_config.json", str(Path(DRIVE_OUTPUT_DIR) / "voice_config.json"))
         print(f"📁 تم ربط Google Drive: {DRIVE_OUTPUT_DIR}")
 
 drive_dir = Path(DRIVE_OUTPUT_DIR)
 raw_audio_path = None
 
 if AUDIO_SOURCE == "رفع ملف الصوت من الجوال الآن":
-    # Reuse already uploaded file if present locally or on Drive backup
     existing_local = sorted(glob.glob("/content/raw_voice_input*"))
     existing_drive = sorted(glob.glob(str(drive_dir / "raw_voice_backup*"))) if (SAVE_TO_DRIVE and drive_dir.exists()) else []
+    existing_drive_clean = drive_dir / "clean_voice_22k.wav"
     if existing_local and Path(existing_local[0]).stat().st_size > 0:
         raw_audio_path = Path(existing_local[0])
         print(f"♻️ تم العثور على ملف صوتي مرفوع مسبقاً: {raw_audio_path.name}")
@@ -888,6 +1594,11 @@ if AUDIO_SOURCE == "رفع ملف الصوت من الجوال الآن":
         raw_audio_path = Path(f"/content/raw_voice_input{src_d.suffix or '.mp3'}")
         shutil.copy2(str(src_d), str(raw_audio_path))
         print(f"♻️ تم استرجاع الملف الصوتي من نسخة Google Drive الاحتياطية: {src_d.name}")
+    elif SAVE_TO_DRIVE and existing_drive_clean.exists() and existing_drive_clean.stat().st_size > 1000:
+        local_clean = Path("/content/clean_voice_22k.wav")
+        shutil.copy2(str(existing_drive_clean), str(local_clean))
+        raw_audio_path = local_clean
+        print(f"♻️ تم استرجاع الملف الصوتي المنظّف مباشرة من Google Drive: {existing_drive_clean.name}")
     else:
         from google.colab import files
         print("📱 اضغط Choose Files واختر ملف الصوت من جوالك الآن (.mp3 / .wav / .m4a / .ogg / .aac)...")
@@ -911,9 +1622,14 @@ else:
         raise FileNotFoundError(f"لم يُعثر على الملف الصوتي في Drive: {raw_audio_path}")
     print(f"✅ تم تحديد الملف الصوتي من Google Drive: {raw_audio_path}")
 
-# Persist raw_audio_path for reconnect recovery
+# Persist raw_audio_path for reconnect recovery (local + Drive)
 _cfg["raw_audio_path"] = str(raw_audio_path)
 _CFG_PATH.write_text(_json.dumps(_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+if SAVE_TO_DRIVE and Path("/content/drive/MyDrive").exists():
+    try:
+        shutil.copy2(str(_CFG_PATH), str(drive_dir / "voice_config.json"))
+    except Exception:
+        pass
 """,
             title="form",
         ),
@@ -922,83 +1638,19 @@ _CFG_PATH.write_text(_json.dumps(_cfg, ensure_ascii=False, indent=2), encoding="
 يثبّت `espeak-ng` و `ffmpeg` و `python3-dev` و `coqui-tts` (`idiap/coqui-ai-TTS`) و `faster-whisper`، وعند تفعيل `Piper ONNX` يبني **`OHF-Voice/piper1-gpl`**. وبعد التثبيت ينظف ملف الصوت ويحوّله تلقائياً إلى **Mono 22050 Hz WAV**."""
         ),
         code_cell(
-            """# @title تثبيت مكتبات الصوت وتنظيف الملف الصوتي
-"""
+            "# @title تثبيت مكتبات الصوت وتنظيف الملف الصوتي\n"
             + self_heal_config_py
-            + """import os
-import subprocess
-import sys
-from pathlib import Path
-
-os.environ["COQUI_TOS_AGREED"] = "1"
-
-if SAVE_TO_DRIVE and not Path("/content/drive/MyDrive").exists():
-    from google.colab import drive
-    drive.mount("/content/drive")
-    os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
-
-import glob
-import importlib.util
-import shutil
-
-if shutil.which("espeak-ng") is None or shutil.which("ffmpeg") is None:
-    print("📦 تثبيت حزم النظام (espeak-ng, ffmpeg, build tools, python3-dev)...")
-    subprocess.check_call(["apt-get", "update", "-qq"])
-    subprocess.check_call([
-        "apt-get", "install", "-y", "-qq",
-        "espeak-ng", "ffmpeg", "build-essential", "cmake", "ninja-build", "python3-dev"
-    ])
-else:
-    print("⚡ حزم النظام (espeak-ng, ffmpeg) مثبّتة مسبقاً — تم التخطي.")
-
-def _pip(args):
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q"] + args)
-
-_missing_pkgs = [
-    pkg for mod, pkg in (
-        ("TTS", "coqui-tts"),
-        ("faster_whisper", "faster-whisper"),
-        ("soundfile", "soundfile"),
-        ("librosa", "librosa"),
-        ("huggingface_hub", "huggingface_hub"),
-        ("onnxruntime", "onnxruntime"),
-    )
-    if importlib.util.find_spec(mod) is None
-]
-if _missing_pkgs:
-    print(f"📦 تثبيت المكتبات الناقصة: {_missing_pkgs} ...")
-    _pip(_missing_pkgs)
-else:
-    print("⚡ مكتبات الصوت (coqui-tts, faster-whisper, onnxruntime) مثبّتة مسبقاً — تم التخطي.")
-
-if NEED_PIPER:
-    piper_dir = Path("/content/piper1-gpl")
-    if not piper_dir.exists():
-        print("📥 استنساخ مستودع OHF-Voice/piper1-gpl ...")
-        subprocess.check_call([
-            "git", "clone", "--depth=1",
-            "https://github.com/OHF-Voice/piper1-gpl.git", str(piper_dir)
-        ])
-    _mono_so = glob.glob(str(piper_dir / "src/piper_tts/train/vits/monotonic_align/monotonic_align/core*.so"))
-    _espeak_so = glob.glob(str(piper_dir / "src/piper_tts/espeakbridge*.so"))
-    if _mono_so and _espeak_so:
-        print("⚡ piper1-gpl مبني وجاهز مسبقاً — تم تخطي إعادة البناء.")
-    else:
-        print("🔧 تثبيت piper1-gpl[train] وبناء إضافة monotonic_align ...")
-        _pip(["-e", f"{piper_dir}[train]"])
-        subprocess.check_call(["bash", "build_monotonic_align.sh"], cwd=str(piper_dir))
-        subprocess.check_call([sys.executable, "setup.py", "build_ext", "--inplace"], cwd=str(piper_dir))
-    piper_src = str(piper_dir / "src")
-    if piper_src not in sys.path:
-        sys.path.insert(0, piper_src)
-
-import torch
-from IPython.display import Audio, display
-print("🚀 GPU متاح:", torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")
-
-"""
+            + "\n"
+            + ensure_voice_runtime_py
+            + "\n"
             + ensure_clean_helper_py
             + """
+import torch
+from IPython.display import Audio, display
+
+ensure_voice_runtime(need_xtts=True, need_whisper=True, need_piper=NEED_PIPER)
+print("🚀 GPU متاح:", torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")
+
 clean_wav_path, clean_duration_sec = ensure_clean_voice_wav()
 clean_duration_min = round(clean_duration_sec / 60.0, 2)
 print(f"✅ اكتمل تجهيز البيئة وتنظيف الصوت! المدة الصافية: {round(clean_duration_sec, 1)} ثانية ({clean_duration_min} دقيقة)")
@@ -1008,30 +1660,25 @@ display(Audio(str(clean_wav_path)))
         ),
         md_cell(
             """## 4️⃣ استخراج بصمة الصوت (`XTTS-v2`) وتجربتها بالفصحى والخليجي
-تُحفظ البصمة الصوتية الرقمية في ملف **`gemma_voice_xtts_latents.pth`** (حجم صغير جداً) وتُسمعك عينتين حيتين مباشرة داخل المتصفح. حتى لو اخترت `Piper ONNX فقط` وكانت مدة ملفك أقل من 10 دقائق فسيُستخرج المرجع لتوليد بيانات التدريب."""
+تُحفظ البصمة الصوتية الرقمية في ملف **`gemma_voice_xtts_latents.pth`** وتُنسخ فوراً إلى **Google Drive** مع عينتين حيتين مسموعتين داخل المتصفح. تتثبّت المكتبات تلقائياً لو شغّلت هذه الخلية بمفردها بعد إعادة تشغيل الجلسة."""
         ),
         code_cell(
-            """# @title استخراج بصمة XTTS-v2 وسماع تجربة فورية
-"""
+            "# @title استخراج بصمة XTTS-v2 وسماع تجربة فورية\n"
             + self_heal_config_py
-            + """import os
+            + "\n"
+            + ensure_voice_runtime_py
+            + "\n"
+            + ensure_clean_helper_py
+            + """
+import os
 import shutil
 import subprocess
 from pathlib import Path
 import torch
-import soundfile as sf
 from IPython.display import Audio, display
 
-os.environ["COQUI_TOS_AGREED"] = "1"
-if SAVE_TO_DRIVE and not Path("/content/drive/MyDrive").exists():
-    from google.colab import drive
-    drive.mount("/content/drive")
-    os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
-
-if "ensure_clean_voice_wav" not in globals():
-"""
-            + "\n".join("    " + ln for ln in ensure_clean_helper_py.splitlines())
-            + """
+ensure_voice_runtime(need_xtts=True, need_whisper=False, need_piper=False)
+import soundfile as sf
 
 clean_wav_path, clean_duration_sec = ensure_clean_voice_wav()
 print(f"🎧 مدة الصوت الصافية: {round(clean_duration_sec, 1)} ثانية")
@@ -1075,11 +1722,11 @@ if NEED_XTTS_MODEL:
     )
     print(f"✅ تم حفظ بصمة الصوت: {latents_path}")
 
-    if NEED_XTTS_EXPORT:
-        if SAVE_TO_DRIVE:
-            shutil.copy2(str(latents_path), str(Path(DRIVE_OUTPUT_DIR) / latents_path.name))
-            print(f"☁️ تم نسخ البصمة إلى Google Drive: {DRIVE_OUTPUT_DIR}/{latents_path.name}")
+    if SAVE_TO_DRIVE and Path("/content/drive/MyDrive").exists():
+        shutil.copy2(str(latents_path), str(Path(DRIVE_OUTPUT_DIR) / latents_path.name))
+        print(f"☁️ تم نسخ البصمة إلى Google Drive: {DRIVE_OUTPUT_DIR}/{latents_path.name}")
 
+    if NEED_XTTS_EXPORT:
         preview_samples = [
             ("معاينة الفصحى", "السَّلَامُ عَلَيْكُمْ وَرَحْمَةُ اللَّهِ، أَنَا صَوْتُ جِيمَا الْعَرَبِيُّ الْجَدِيدُ وَيُسْعِدُنِي مُسَاعَدَتُكَ."),
             ("معاينة الخليجي", "يَا هَلَا وَمَسْهَلَا بِكْ، أَبْشِرْ يَا طَوِيلَ الْعُمُرْ، الصَّوْتُ الْحِينْ جَاهِزٌ وَيَشْتَغِلْ مَعَكْ."),
@@ -1102,168 +1749,26 @@ else:
             title="form",
         ),
         md_cell(
-            """## 5️⃣ بناء بيانات تدريب الصوت الأوفلاين (`wavs/` + `metadata.csv`)
+            """## 5️⃣ بناء وحفظ أرشيف بيانات تدريب الصوت الأوفلاين (`wavs/` + `metadata.csv`)
 - **تسجيل قصير (< 10 دقائق):** يستخدم **331 جملة عربية فصحى وخليجية مشكّلة** مضمّنة في النوتبوك لتوليد عينات بصوتك عبر `XTTS-v2` (بتردد `22050 Hz`).
 - **تسجيل طويل (>= 10 دقائق):** يقطّع صوتك الحقيقي عند لحظات الصمت ويفرّغ النص العربي تلقائياً عبر `faster-whisper` (`large-v3-turbo`).
-- **استرجاع تلقائي:** حتى لو انقطع الاتصال وأُعيد تشغيل الجلسة، تستعيد هذه الخلية الملف الصوتي والبصمة الصوتية تلقائياً دون `NameError`."""
+- **حماية كاملة من إعادة تشغيل السيرفر:** تثبّت المكتبات تلقائياً لو كانت ناقصة، وتحفظ **أرشيف `piper_dataset_backup.tar`** مباشرة في **Google Drive** حتى لا يُفقد أي مقطع أبداً!"""
         ),
         code_cell(
-            """# @title تجهيز مقاطع WAV وملف metadata.csv لتدريب Piper
-import csv
-import os
-import shutil
-import subprocess
-from pathlib import Path
-import librosa
-import numpy as np
-import soundfile as sf
-import torch
-
-os.environ["COQUI_TOS_AGREED"] = "1"
-"""
+            "# @title تجهيز وحفظ مقاطع WAV وملف metadata.csv في Google Drive\n"
             + self_heal_config_py
-            + """
-if SAVE_TO_DRIVE and not Path("/content/drive/MyDrive").exists():
-    from google.colab import drive
-    drive.mount("/content/drive")
-    os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
-
-if "ensure_clean_voice_wav" not in globals():
-"""
-            + "\n".join("    " + ln for ln in ensure_clean_helper_py.splitlines())
-            + """
-
-clean_wav_path, clean_duration_sec = ensure_clean_voice_wav()
-print(f"🎧 مدة الصوت الصافية الجاهزة لبناء البيانات: {round(clean_duration_sec, 1)} ثانية")
-
-"""
+            + "\n"
+            + ensure_voice_runtime_py
+            + "\n"
+            + ensure_clean_helper_py
+            + "\n"
             + embedded_prompts_py
+            + "\n"
+            + dataset_builder_helper_py
             + """
-
-DATASET_DIR = Path("/content/piper_dataset")
-WAVS_DIR = DATASET_DIR / "wavs"
-META_CSV = DATASET_DIR / "metadata.csv"
-
 if NEED_PIPER:
-    if WAVS_DIR.exists():
-        shutil.rmtree(WAVS_DIR)
-    WAVS_DIR.mkdir(parents=True, exist_ok=True)
-    rows = []
-
-    if clean_duration_sec < 600.0:
-        # Self-heal XTTS model & conditioning latents if kernel restarted/skipped Cell 4
-        if globals().get("xtts_model") is None:
-            from TTS.api import TTS
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            print("♻️ إعادة تحميل محرك XTTS-v2 تلقائياً ...")
-            tts_api = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device)
-            xtts_model = tts_api.synthesizer.tts_model
-
-        if globals().get("gpt_cond_latent") is None or globals().get("speaker_embedding") is None:
-            latents_candidates = [
-                Path("/content/gemma_voice_xtts_latents.pth"),
-                Path(DRIVE_OUTPUT_DIR) / "gemma_voice_xtts_latents.pth",
-            ]
-            found_latents = next((p for p in latents_candidates if p.exists()), None)
-            if found_latents is not None:
-                print(f"♻️ استرجاع البصمة الصوتية من: {found_latents}")
-                data_lat = torch.load(str(found_latents), map_location="cpu", weights_only=False)
-                gpt_cond_latent = data_lat["gpt_cond_latent"]
-                speaker_embedding = data_lat["speaker_embedding"]
-            else:
-                print("🧬 حساب البصمة الصوتية تلقائياً من الملف المنظف ...")
-                ref_cond_wav = Path("/content/ref_cond_clip.wav")
-                if clean_duration_sec > 60.0:
-                    subprocess.check_call([
-                        "ffmpeg", "-y", "-i", str(clean_wav_path),
-                        "-t", "60", "-ac", "1", "-ar", "22050", str(ref_cond_wav)
-                    ])
-                else:
-                    shutil.copy2(str(clean_wav_path), str(ref_cond_wav))
-                gpt_cond_latent, speaker_embedding = xtts_model.get_conditioning_latents(
-                    audio_path=[str(ref_cond_wav)]
-                )
-                torch.save(
-                    {
-                        "voice_name": VOICE_NAME,
-                        "gpt_cond_latent": gpt_cond_latent.detach().cpu(),
-                        "speaker_embedding": speaker_embedding.detach().cpu(),
-                    },
-                    "/content/gemma_voice_xtts_latents.pth",
-                )
-
-        # Move latents to model device if needed
-        _dev = next(xtts_model.parameters()).device
-        gpt_cond_latent = gpt_cond_latent.to(_dev)
-        speaker_embedding = speaker_embedding.to(_dev)
-
-        target_n = min(int(SYNTHETIC_CLIPS_COUNT), len(EMBEDDED_ARABIC_PROMPTS))
-        print(f"🎙️ التسجيل أقل من 10 دقائق -> جاري توليد {target_n} مقطعاً مشكّلاً بصوتك عبر XTTS-v2 ...")
-        for i, txt in enumerate(EMBEDDED_ARABIC_PROMPTS[:target_n], start=1):
-            try:
-                out = xtts_model.inference(
-                    text=txt,
-                    language="ar",
-                    gpt_cond_latent=gpt_cond_latent,
-                    speaker_embedding=speaker_embedding,
-                    temperature=0.6,
-                )
-                wav_24k = np.asarray(out["wav"], dtype=np.float32)
-                wav_22k = librosa.resample(wav_24k, orig_sr=24000, target_sr=22050)
-                if len(wav_22k) < int(0.6 * 22050) or len(wav_22k) > int(18.0 * 22050):
-                    continue
-                clip_name = f"utt_{i:04d}.wav"
-                sf.write(str(WAVS_DIR / clip_name), wav_22k, 22050, subtype="PCM_16")
-                rows.append((clip_name, txt))
-                if i % 25 == 0 or i == target_n:
-                    print(f"   ✓ تم توليد {i}/{target_n}")
-            except Exception as exc:
-                print(f"   ⚠️ تخطي الجملة {i}: {exc}")
-    else:
-        print("✂️ التسجيل طويل (>= 10 دقائق) -> جاري التقطيع عند السكتات والتفريغ بـ faster-whisper ...")
-        from faster_whisper import WhisperModel
-        audio_full, sr = librosa.load(str(clean_wav_path), sr=22050, mono=True)
-        intervals = librosa.effects.split(audio_full, top_db=28, frame_length=1024, hop_length=256)
-        segments = []
-        buf_start, buf_end = None, None
-        min_len, max_len = int(2.0 * sr), int(12.0 * sr)
-        for s, e in intervals:
-            if buf_start is None:
-                buf_start, buf_end = s, e
-                continue
-            if (e - buf_start) <= max_len:
-                buf_end = e
-            else:
-                if (buf_end - buf_start) >= min_len:
-                    segments.append((buf_start, buf_end))
-                buf_start, buf_end = s, e
-        if buf_start is not None and (buf_end - buf_start) >= min_len:
-            segments.append((buf_start, buf_end))
-
-        whisper = WhisperModel("large-v3-turbo", device="cuda" if torch.cuda.is_available() else "cpu", compute_type="float16" if torch.cuda.is_available() else "int8")
-        print(f"   تم العثور على {len(segments)} مقطعاً، جاري تفريغها بالعربية ...")
-        for i, (s, e) in enumerate(segments, start=1):
-            clip = audio_full[s:e]
-            clip_name = f"utt_{i:04d}.wav"
-            clip_path = WAVS_DIR / clip_name
-            sf.write(str(clip_path), clip, 22050, subtype="PCM_16")
-            segs, _ = whisper.transcribe(str(clip_path), language="ar", beam_size=5)
-            text = " ".join(seg.text.strip() for seg in segs).strip()
-            if len(text) >= 4:
-                rows.append((clip_name, text))
-            else:
-                clip_path.unlink(missing_ok=True)
-            if i % 25 == 0 or i == len(segments):
-                print(f"   ✓ فُرّغ {i}/{len(segments)}")
-
-    with META_CSV.open("w", encoding="utf-8", newline="") as fh:
-        for fname, txt in rows:
-            clean_txt = txt.replace("|", " ").replace("\\n", " ").strip()
-            fh.write(f"{fname}|{clean_txt}\\n")
-
-    print(f"✅ اكتمل بناء مجموعة التدريب: {len(rows)} مقطعاً في {META_CSV}")
-    if len(rows) < 20:
-        raise RuntimeError("عدد المقاطع الصالحة قليل جداً (< 20). تأكد من وضوح الصوت ثم أعد المحاولة.")
+    ensure_voice_runtime(need_xtts=False, need_whisper=False, need_piper=False)
+    META_CSV, WAVS_DIR = build_or_restore_piper_dataset(force_rebuild=bool(FORCE_REBUILD_DATASET))
 else:
     print("ℹ️ تم تخطي بناء بيانات Piper لأنك اخترت XTTS فقط.")
 """,
@@ -1271,40 +1776,39 @@ else:
         ),
         md_cell(
             """## 6️⃣ تدريب موديل الصوت العربي الأوفلاين وتصديره إلى `.onnx` (`Piper1-GPL`)
-ينزّل نقطة البداية العربية الرسمية (`ar/ar_JO/kareem/medium`) لتسريع التدريب وتحسين مخارج الحروف العربية، ثم يصدر:
-- **`ar_SA-<اسم_الصوت>-medium.onnx`**
-- **`ar_SA-<اسم_الصوت>-medium.onnx.json`**
-وينسخهما مباشرة إلى **Google Drive** مع معاينة صوتية من ملف `.onnx` النهائي!"""
+- **استرجاع تلقائي ذكي:** إذا استبدل Colab السيرفر قبل هذه الخلية، تُعيد تثبيت وبناء `piper1-gpl` وتسترجع **`piper_dataset_backup.tar`** من **Google Drive** في ثوانٍ (أو تبنيه تلقائياً إن لم يوجد) ثم تبدأ التدريب مباشرة دون أي `FileNotFoundError`!
+- تنزّل نقطة البداية العربية الرسمية (`ar/ar_JO/kareem/medium`) وتصدر:
+  - **`ar_SA-<اسم_الصوت>-medium.onnx`**
+  - **`ar_SA-<اسم_الصوت>-medium.onnx.json`**
+  وتنسخهما مباشرة إلى **Google Drive** مع معاينة صوتية ثم تفصل GPU للحفاظ على رصيد وحداتك."""
         ),
         code_cell(
-            """# @title تدريب Piper VITS وتصدير ملف ONNX النهائي إلى Google Drive
-"""
+            "# @title تدريب Piper VITS وتصدير ملف ONNX النهائي إلى Google Drive\n"
             + self_heal_config_py
-            + """import glob
+            + "\n"
+            + ensure_voice_runtime_py
+            + "\n"
+            + ensure_clean_helper_py
+            + "\n"
+            + embedded_prompts_py
+            + "\n"
+            + dataset_builder_helper_py
+            + """
+import gc
+import glob
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 import torch
-from huggingface_hub import hf_hub_download
 from IPython.display import Audio, display
 
-if SAVE_TO_DRIVE and not Path("/content/drive/MyDrive").exists():
-    from google.colab import drive
-    drive.mount("/content/drive")
-    os.makedirs(DRIVE_OUTPUT_DIR, exist_ok=True)
-
-DATASET_DIR = Path("/content/piper_dataset")
-WAVS_DIR = DATASET_DIR / "wavs"
-META_CSV = DATASET_DIR / "metadata.csv"
-
 if NEED_PIPER:
-    if not META_CSV.exists() or not WAVS_DIR.exists():
-        raise FileNotFoundError(
-            "ملف بيانات التدريب /content/piper_dataset/metadata.csv غير موجود. "
-            "شغّل الخلية رقم 5 أولاً لتجهيز المقاطع الصوتية ثم أعد تشغيل هذه الخلية."
-        )
+    ensure_voice_runtime(need_xtts=False, need_whisper=False, need_piper=True)
+    META_CSV, WAVS_DIR = build_or_restore_piper_dataset(force_rebuild=False)
+
+    from huggingface_hub import hf_hub_download
 
     piper_src = "/content/piper1-gpl/src"
     if Path(piper_src).exists() and piper_src not in sys.path:
@@ -1313,10 +1817,10 @@ if NEED_PIPER:
 
     # Free XTTS GPU memory before launching Piper training
     if globals().get("xtts_model") is not None:
-        del xtts_model
-        xtts_model = None
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        del globals()["xtts_model"]
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     print("📥 تنزيل نقطة البداية العربية (rhasspy/piper-checkpoints) ...")
     ckpt_base = hf_hub_download(
@@ -1335,7 +1839,8 @@ if NEED_PIPER:
 
     n_rows = sum(1 for l in META_CSV.read_text(encoding="utf-8").splitlines() if l.strip())
     piper_bs = "16" if n_rows >= 64 else ("8" if n_rows >= 24 else "4")
-    print(f"📊 عدد مقاطع التدريب: {n_rows} | batch_size={piper_bs}")
+    accel = "gpu" if torch.cuda.is_available() else "cpu"
+    print(f"📊 عدد مقاطع التدريب: {n_rows} | batch_size={piper_bs} | epochs={int(PIPER_EPOCHS)} | accelerator={accel}")
 
     train_cmd = [
         sys.executable, "-m", "piper_tts.train", "fit",
@@ -1347,9 +1852,12 @@ if NEED_PIPER:
         "--data.cache_dir", str(cache_dir),
         "--data.config_path", str(config_json),
         "--data.batch_size", piper_bs,
+        "--data.num_workers", "1",
         "--data.length_bucketing", "true",
         "--model.mos_metric", "none",
         "--model.warmstart_ckpt", str(ckpt_base),
+        "--trainer.accelerator", accel,
+        "--trainer.devices", "1",
         "--trainer.max_epochs", str(int(PIPER_EPOCHS)),
         "--trainer.default_root_dir", str(run_root),
     ]
@@ -1390,7 +1898,7 @@ if NEED_PIPER:
     except Exception as exc:
         print(f"ℹ️ تم التصدير بنجاح (تعذرت المعاينة التلقائية: {exc})")
 
-    if SAVE_TO_DRIVE:
+    if SAVE_TO_DRIVE and Path("/content/drive/MyDrive").exists():
         dest_dir = Path(DRIVE_OUTPUT_DIR)
         dest_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(str(final_onnx), str(dest_dir / final_onnx.name))
@@ -1401,7 +1909,7 @@ if NEED_PIPER:
 else:
     print("✅ اكتملت المهمة (XTTS فقط).")
 
-if SAVE_TO_DRIVE:
+if SAVE_TO_DRIVE and Path("/content/drive/MyDrive").exists():
     print("\\n📂 الملفات المحفوظة في Google Drive:")
     for p in sorted(Path(DRIVE_OUTPUT_DIR).iterdir()):
         size_mb = round(p.stat().st_size / 1024**2, 2) if p.is_file() else "folder"
