@@ -206,7 +206,7 @@ if SAVE_TO_DRIVE and _Path("/content/drive/MyDrive").exists():
 
         in_colab = "COLAB_" in "".join(_os.environ.keys())
         if in_colab:
-            _pip_run(["sentencepiece", "protobuf", "datasets==4.3.0", "huggingface_hub>=0.34.0", "hf_transfer"])
+            _pip_run(["sentencepiece<0.2.3", "protobuf", "datasets==4.3.0", "huggingface_hub>=0.34.0", "hf_transfer"])
             _pip_run(["--no-deps", "unsloth_zoo", "bitsandbytes", "accelerate", "peft", "trl", "triton", "unsloth"])
             _subprocess.check_call(["unsloth", "install-kernels"])
             _pip_run(["--no-deps", "--upgrade", "torchao>=0.16.0", "timm"])
